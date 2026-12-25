@@ -1,4 +1,4 @@
-using Loikka.Core.Models;
+﻿using Loikka.Core.Models;
 using Loikka.Core.Rules;
 using Microsoft.Data.Sqlite;
 
@@ -9,12 +9,9 @@ public sealed partial class LocalDatabase
     public string RootPath { get; }
     public string DatabasePath => Path.Combine(RootPath, "loikka.db");
 
-    private static readonly string[] sourceArray = new[]
-    {
-        "'crossCountry'",
-        "'relays'",
-        "'other'"
-    };
+    private const string CompetitionsTable = "competitions";
+    private static readonly string[] AddedCategories = ["'crossCountry'", "'relays'", "'other'"];
+    private static readonly string[] Tables = ["athletes", "disciplines", "results", CompetitionsTable, "competition_participants", "goals", "medals", "photos", "notes", "sync_status"];
     public LocalDatabase(string rootPath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
@@ -29,21 +26,14 @@ public sealed partial class LocalDatabase
     public async Task InitializeAsync()
     {
         Directory.CreateDirectory(RootPath);
-        var exists = File.Exists(DatabasePath);
-        await using var c = await OpenAsync();
-        if (exists)
+        if (File.Exists(DatabasePath))
         {
+            await using var c = await OpenAsync();
             await VerifySchemaAsync(c);
             return;
         }
 
-#pragma warning disable S6966 // Microsoft.Data.Sqlite async transaction APIs execute synchronously (learn.microsoft.com/dotnet/standard/data/sqlite/async).
-        using var tx = c.BeginTransaction();
-#pragma warning restore S6966
-        await ExecuteAsync(c, tx, DatabaseSchema.Sql);
-#pragma warning disable S6966 // Microsoft.Data.Sqlite async transaction APIs execute synchronously (learn.microsoft.com/dotnet/standard/data/sqlite/async).
-        tx.Commit();
-#pragma warning restore S6966
+        await TransactionAsync((c, tx) => ExecuteAsync(c, tx, DatabaseSchema.Sql), notify: false);
     }
 
     internal async Task<SqliteConnection> OpenAsync()
@@ -55,22 +45,15 @@ public sealed partial class LocalDatabase
 
     public static async Task VerifySchemaAsync(SqliteConnection c)
     {
-        await using var version = c.CreateCommand();
-        version.CommandText = "SELECT MAX(version) FROM _migrations";
-        var legacyVersion = Convert.ToInt32(await version.ExecuteScalarAsync());
+        var legacyVersion = Convert.ToInt32(await ScalarAsync(c, null, "SELECT MAX(version) FROM _migrations"));
         if (legacyVersion != 20)
         {
-            await using var exists = c.CreateCommand();
-            exists.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='_native_migrations'";
-            if (legacyVersion is < 17 or > 19 || Convert.ToInt32(await exists.ExecuteScalarAsync()) != 1)
+            if (legacyVersion is < 17 or > 19 || Convert.ToInt32(await ScalarAsync(c, null, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='_native_migrations'")) != 1)
             {
                 throw new InvalidDataException("A verified schema 20 database or normalized legacy version 17–19 is required.");
             }
 
-            await using var native = c.CreateCommand();
-            native.CommandText = "SELECT COUNT(*) FROM _native_migrations WHERE id=1 AND schema_version=20 AND legacy_version=$legacy";
-            native.Parameters.AddWithValue("$legacy", legacyVersion);
-            if (Convert.ToInt32(await native.ExecuteScalarAsync()) != 1)
+            if (Convert.ToInt32(await ScalarAsync(c, null, "SELECT COUNT(*) FROM _native_migrations WHERE id=1 AND schema_version=20 AND legacy_version=$legacy", ("$legacy", legacyVersion))) != 1)
             {
                 throw new InvalidDataException("Native schema normalization marker does not match the preserved legacy history.");
             }
@@ -79,71 +62,37 @@ public sealed partial class LocalDatabase
         await using var baseline = new SqliteConnection("Data Source=:memory:");
         await baseline.OpenAsync();
         await ExecuteAsync(baseline, null, DatabaseSchema.Sql);
-        foreach (var table in new[]
-        {
-            "athletes",
-            "disciplines",
-            "results",
-            "competitions",
-            "competition_participants",
-            "goals",
-            "medals",
-            "photos",
-            "notes",
-            "sync_status"
-        }
-
-        )
+        foreach (var table in Tables)
         {
             await VerifyTableAsync(c, baseline, table);
         }
 
-        await using var integrity = c.CreateCommand();
-        integrity.CommandText = "PRAGMA integrity_check";
-        if ((string?)await integrity.ExecuteScalarAsync() != "ok")
+        if ((string?)await ScalarAsync(c, null, "PRAGMA integrity_check") != "ok")
         {
             throw new InvalidDataException("SQLite integrity_check failed.");
         }
 
-        await using var partialSchema = c.CreateCommand();
-        partialSchema.CommandText = "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('results_new','competitions_new','disciplines_new','photos_old')";
-        if (await partialSchema.ExecuteScalarAsync() is string name)
+        if (await ScalarAsync(c, null, "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('results_new','competitions_new','disciplines_new','photos_old')") is string name)
         {
             throw new InvalidDataException($"Partial legacy migration table {name} requires manual recovery; source is unchanged.");
         }
-    }
 
-    private static async Task<Dictionary<string, string>> ColumnSignaturesAsync(SqliteConnection c, string table)
-    {
-        // The only caller uses the fixed table names in VerifySchemaAsync.
-        // nosemgrep: csharp.lang.security.sqli.csharp-sqli.csharp-sqli
-        await using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT * FROM pragma_table_info($table)";
-        cmd.Parameters.AddWithValue("$table", table);
-        await using var reader = await cmd.ExecuteReaderAsync();
-        var values = new Dictionary<string, string>();
-        while (await reader.ReadAsync())
+        var failures = await ReadAsync(c, null, "PRAGMA foreign_key_check", r => $"{r.GetString(0)} row {r.GetValue(1)}");
+        if (failures.Count > 0)
         {
-            values[reader.GetString(1)] = $"{reader.GetString(2).ToUpperInvariant()}|{reader.GetInt32(3)}|{reader.GetInt32(5)}";
+            throw new InvalidDataException($"Database has a foreign-key failure in {failures[0]}.");
         }
-
-        return values;
     }
+
+    private static async Task<Dictionary<string, string>> ColumnSignaturesAsync(SqliteConnection c, string table) =>
+        (await ReadAsync(c, null, "SELECT * FROM pragma_table_info($table)",
+            r => (Name: r.GetString(1), Signature: $"{r.GetString(2).ToUpperInvariant()}|{r.GetInt32(3)}|{r.GetInt32(5)}"), ("$table", table)))
+        .ToDictionary(column => column.Name, column => column.Signature);
 
     private static async Task<List<string>> ForeignKeySignaturesAsync(SqliteConnection c, string table)
     {
-        // The only caller uses the fixed table names in VerifySchemaAsync.
-        // nosemgrep: csharp.lang.security.sqli.csharp-sqli.csharp-sqli
-        await using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT * FROM pragma_foreign_key_list($table)";
-        cmd.Parameters.AddWithValue("$table", table);
-        await using var reader = await cmd.ExecuteReaderAsync();
-        var values = new List<string>();
-        while (await reader.ReadAsync())
-        {
-            values.Add(string.Join('|', Enumerable.Range(2, 6).Select(i => reader.GetString(i))));
-        }
-
+        var values = await ReadAsync(c, null, "SELECT * FROM pragma_foreign_key_list($table)",
+            r => string.Join('|', Enumerable.Range(2, 6).Select(r.GetString)), ("$table", table));
         values.Sort(StringComparer.Ordinal);
         return values;
     }
@@ -168,11 +117,11 @@ public sealed partial class LocalDatabase
     }
 
     private static SqliteCommand Command(SqliteConnection c, SqliteTransaction? tx, string sql, params (string, object?)[] args)
-    // Private callers use code-defined SQL/identifiers; record values are bound below.
-    // nosemgrep: csharp.lang.security.sqli.csharp-sqli.csharp-sqli
     {
         var cmd = c.CreateCommand();
         cmd.Transaction = tx;
+        // Private callers use code-defined SQL/identifiers; record values are bound below.
+        // nosemgrep: csharp.lang.security.sqli.csharp-sqli.csharp-sqli
         cmd.CommandText = sql;
         foreach (var (key, value) in args)
         {
@@ -188,7 +137,18 @@ public sealed partial class LocalDatabase
         return await cmd.ExecuteNonQueryAsync();
     }
 
-    private async Task<T> TransactionAsync<T>(Func<SqliteConnection, SqliteTransaction, Task<T>> action)
+    private static async Task<object?> ScalarAsync(SqliteConnection c, SqliteTransaction? tx, string sql, params (string, object?)[] args)
+    {
+        await using var cmd = Command(c, tx, sql, args);
+        return await cmd.ExecuteScalarAsync();
+    }
+
+    private const string ResultByIdSql = "SELECT * FROM results WHERE id=$id";
+    private long generation;
+    internal long Generation => Interlocked.Read(ref generation);
+    public event Action? JournalChanged;
+
+    private async Task<T> TransactionAsync<T>(Func<SqliteConnection, SqliteTransaction, Task<T>> action, bool notify = true)
     {
         await using var c = await OpenAsync();
 #pragma warning disable S6966 // Microsoft.Data.Sqlite async transaction APIs execute synchronously (learn.microsoft.com/dotnet/standard/data/sqlite/async).
@@ -198,6 +158,11 @@ public sealed partial class LocalDatabase
 #pragma warning disable S6966 // Microsoft.Data.Sqlite async transaction APIs execute synchronously (learn.microsoft.com/dotnet/standard/data/sqlite/async).
         tx.Commit();
 #pragma warning restore S6966
+        if (notify)
+        {
+            Interlocked.Increment(ref generation);
+            JournalChanged?.Invoke();
+        }
         return value;
     }
 
@@ -212,21 +177,39 @@ public sealed partial class LocalDatabase
         }
 
         var conflict = id > 0 ? " ON CONFLICT(id) DO UPDATE SET " + string.Join(",", columns.Where(x => x != "created_at").Select(x => $"{x}=excluded.{x}")) : "";
-        await using var cmd = Command(c, tx, $"INSERT INTO {table} ({string.Join(',', names)}) VALUES ({string.Join(',', args.Select(x => x.Item1))}){conflict} RETURNING id", args.ToArray());
-        return Convert.ToInt64(await cmd.ExecuteScalarAsync());
+        return Convert.ToInt64(await ScalarAsync(c, tx, $"INSERT INTO {table} ({string.Join(',', names)}) VALUES ({string.Join(',', args.Select(x => x.Item1))}){conflict} RETURNING id", args.ToArray()));
     }
 
-    private async Task DeleteSimpleAsync(string table, long id) => await TransactionAsync((c, tx) => ExecuteAsync(c, tx, $"DELETE FROM {table} WHERE id=$id", ("$id", id)));
+    private Task<bool> DeleteRowsAsync(string table, IEnumerable<long> ids) => TransactionAsync(async (c, tx) =>
+    {
+        foreach (var id in ids)
+        {
+            if (table == CompetitionsTable)
+                await ExecuteAsync(c, tx, "DELETE FROM photos WHERE entity_type='competitions' AND entity_id=$id", ("$id", id));
+            await ExecuteAsync(c, tx, $"DELETE FROM {table} WHERE id=$id", ("$id", id));
+        }
+        return true;
+    });
+
     public Task<Result> SaveResultAsync(Result value) => TransactionAsync(async (c, tx) =>
     {
-        var affected = await ReadAsync(c, tx, "SELECT * FROM results WHERE id=$id", ReadResult, ("$id", value.Id));
+        var affected = await ReadAsync(c, tx, ResultByIdSql, ReadResult, ("$id", value.Id));
+        if (affected.SingleOrDefault() is { } original)
+        {
+            var combined = await ScalarAsync(c, tx, "SELECT EXISTS(SELECT 1 FROM disciplines WHERE id IN ($discipline,$requestedDiscipline) AND category='combined') OR EXISTS(SELECT 1 FROM results WHERE combined_event_id=$id)", ("$discipline", original.DisciplineId), ("$requestedDiscipline", value.DisciplineId), ("$id", original.Id));
+            if (original.CombinedEventId.HasValue || !string.IsNullOrWhiteSpace(original.SubResults) || Convert.ToInt64(combined) != 0)
+            {
+                throw new InvalidDataException("Moniottelun päätulosta tai osatulosta ei voi muokata erikseen.");
+            }
+        }
+
         ValidateResult(value);
         await ValidateParentAsync(c, tx, value);
         await WriteResultAsync(c, tx, value);
         affected.Add(value);
         await UpdateResultMedalAsync(c, tx, value);
         await RecalculateAsync(c, tx, affected);
-        return (await ReadAsync(c, tx, "SELECT * FROM results WHERE id=$id", ReadResult, ("$id", value.Id))).Single();
+        return (await ReadAsync(c, tx, ResultByIdSql, ReadResult, ("$id", value.Id))).Single();
     });
     public Task<Result> SaveCombinedResultAsync(Result parent, IReadOnlyList<Result> children) => TransactionAsync(async (c, tx) =>
     {
@@ -235,7 +218,7 @@ public sealed partial class LocalDatabase
             throw new InvalidDataException("A combined parent cannot itself be a child.");
         }
 
-        var affected = await ReadAsync(c, tx, "SELECT * FROM results WHERE id=$id", ReadResult, ("$id", parent.Id));
+        var affected = await ReadAsync(c, tx, ResultByIdSql, ReadResult, ("$id", parent.Id));
         ValidateResult(parent);
         await WriteResultAsync(c, tx, parent);
         affected.Add(parent);
@@ -274,11 +257,18 @@ public sealed partial class LocalDatabase
         await WriteCompetitionAsync(c, tx, value);
         if (participants is not null)
         {
-            await ExecuteAsync(c, tx, "DELETE FROM competition_participants WHERE competition_id=$id", ("$id", value.Id));
+            // A kept participant keeps its row, because synchronization identifies it by that row.
+            var stored = (await ReadAsync(c, tx, "SELECT * FROM competition_participants WHERE competition_id=$id", ReadCompetitionParticipant, ("$id", value.Id)))
+                .ToDictionary(p => p.AthleteId, p => p.Id);
+            foreach (var id in stored.Where(p => participants.All(x => x.AthleteId != p.Key)).Select(p => p.Value))
+            {
+                await ExecuteAsync(c, tx, "DELETE FROM competition_participants WHERE id=$id", ("$id", id));
+            }
+
             foreach (var participant in participants)
             {
                 participant.CompetitionId = value.Id;
-                participant.Id = 0;
+                participant.Id = stored.GetValueOrDefault(participant.AthleteId);
                 await WriteCompetitionParticipantAsync(c, tx, participant);
             }
         }
@@ -287,25 +277,60 @@ public sealed partial class LocalDatabase
     });
     public Task<Photo> SavePhotoAsync(Photo value) => TransactionAsync(async (c, tx) =>
     {
-        var table = value.EntityType switch
+        await CheckPhotoOwnerAsync(c, tx, value.EntityType, value.EntityId);
+        return await WritePhotoAsync(c, tx, value);
+    });
+
+    public Task ReassignPhotosAsync(IEnumerable<long> ids, string entityType, long entityId) => TransactionAsync(async (c, tx) =>
+    {
+        await CheckPhotoOwnerAsync(c, tx, entityType, entityId);
+        foreach (var id in ids)
+        {
+            var updated = await ExecuteAsync(c, tx, "UPDATE photos SET entity_type=$type, entity_id=$owner WHERE id=$id",
+                ("$type", entityType), ("$owner", entityId), ("$id", id));
+            if (updated != 1) throw new InvalidDataException("Valittua kuvaa ei enää löydy.");
+        }
+        return true;
+    });
+
+    private static async Task CheckPhotoOwnerAsync(SqliteConnection c, SqliteTransaction tx, string entityType, long entityId)
+    {
+        var table = entityType switch
         {
             "athletes" => "athletes",
             "results" => "results",
-            "competitions" => "competitions",
+            CompetitionsTable => CompetitionsTable,
             _ => throw new InvalidDataException("Unknown photo owner type.")
         };
-        await using var exists = Command(c, tx, $"SELECT COUNT(*) FROM {table} WHERE id=$id", ("$id", value.EntityId));
-        if (Convert.ToInt64(await exists.ExecuteScalarAsync()) != 1)
+        var exists = await ScalarAsync(c, tx, $"SELECT COUNT(*) FROM {table} WHERE id=$id", ("$id", entityId));
+        if (Convert.ToInt64(exists) != 1)
         {
             throw new InvalidDataException("The photo owner does not exist.");
         }
+    }
 
-        return await WritePhotoAsync(c, tx, value);
-    });
-    public Task DeleteResultAsync(long id) => TransactionAsync(async (c, tx) =>
+    public Task DeleteResultAsync(long id) => DeleteResultsAsync([id]);
+    public Task DeleteResultsAsync(IReadOnlyCollection<long> ids) => TransactionAsync(async (c, tx) =>
     {
-        var affected = await ReadAsync(c, tx, "WITH RECURSIVE owned(id) AS (SELECT id FROM results WHERE id=$id UNION SELECT r.id FROM results r JOIN owned o ON r.combined_event_id=o.id) SELECT * FROM results WHERE id IN (SELECT id FROM owned)", ReadResult, ("$id", id));
-        await DeleteResultRowsAsync(c, tx, id);
+        var selectedIds = ids.ToHashSet();
+        var selected = new List<Result>();
+        foreach (long id in selectedIds)
+        {
+            selected.AddRange(await ReadAsync(c, tx, ResultByIdSql, ReadResult, ("$id", id)));
+        }
+
+        if (selected.Any(r => r.CombinedEventId is long owner && !selectedIds.Contains(owner)))
+        {
+            throw new InvalidDataException("Moniottelun osatulosta ei voi poistaa erikseen. Valitse poistettavaksi myös moniottelun päätulos.");
+        }
+
+        var affected = new List<Result>();
+        foreach (long parentId in selected.Where(r => !r.CombinedEventId.HasValue).Select(r => r.Id))
+        {
+            affected.AddRange(await ReadAsync(c, tx, "WITH RECURSIVE owned(id) AS (SELECT id FROM results WHERE id=$id UNION SELECT r.id FROM results r JOIN owned o ON r.combined_event_id=o.id) SELECT * FROM results WHERE id IN (SELECT id FROM owned)", ReadResult, ("$id", parentId)));
+            await DeleteResultRowsAsync(c, tx, parentId);
+        }
+
         await RecalculateAsync(c, tx, affected);
         return true;
     });
@@ -322,16 +347,12 @@ public sealed partial class LocalDatabase
         await ExecuteAsync(c, tx, "DELETE FROM athletes WHERE id=$id", ("$id", id));
         return true;
     });
-    public Task DeleteCompetitionAsync(long id) => TransactionAsync(async (c, tx) =>
-    {
-        await ExecuteAsync(c, tx, "DELETE FROM photos WHERE entity_type='competitions' AND entity_id=$id", ("$id", id));
-        await ExecuteAsync(c, tx, "DELETE FROM competitions WHERE id=$id", ("$id", id));
-        return true;
-    });
-    public Task DeletePhotoAsync(long id) => DeleteSimpleAsync("photos", id);
+    public Task DeleteCompetitionsAsync(IEnumerable<long> ids) => DeleteRowsAsync(CompetitionsTable, ids);
+    public Task DeletePhotosAsync(IEnumerable<long> ids) => DeleteRowsAsync("photos", ids);
+
     private static void ValidateResult(Result value)
     {
-        if (!DateOnly.TryParseExact(value.Date, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _) || !double.IsFinite(value.Value) || value.Value < 0 || value.Wind is double w && !double.IsFinite(w) || value.EquipmentWeight is double e && !double.IsFinite(e) || value.HurdleSpacing is double s && !double.IsFinite(s))
+        if (!DateOnly.TryParseExact(value.Date, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _) || !double.IsFinite(value.Value) || value.Value < 0 || value.Wind is double w && !double.IsFinite(w) || value.EquipmentWeight is double e && !double.IsFinite(e) || value.HurdleHeight is double h && !double.IsFinite(h) || value.HurdleSpacing is double s && !double.IsFinite(s))
         {
             throw new InvalidDataException("Result date/numeric fields are invalid.");
         }
@@ -346,8 +367,8 @@ public sealed partial class LocalDatabase
     {
         if (r.Id > 0)
         {
-            await using var children = Command(c, tx, "SELECT COUNT(*) FROM results WHERE combined_event_id=$id AND athlete_id<>$athlete", ("$id", r.Id), ("$athlete", r.AthleteId));
-            if (Convert.ToInt64(await children.ExecuteScalarAsync()) > 0)
+            var children = await ScalarAsync(c, tx, "SELECT COUNT(*) FROM results WHERE combined_event_id=$id AND athlete_id<>$athlete", ("$id", r.Id), ("$athlete", r.AthleteId));
+            if (Convert.ToInt64(children) > 0)
             {
                 throw new InvalidDataException("Changing the combined parent athlete would leave children owned by another athlete.");
             }
@@ -367,9 +388,10 @@ public sealed partial class LocalDatabase
 
     private static async Task UpdateResultMedalAsync(SqliteConnection c, SqliteTransaction tx, Result r)
     {
-        if (r.Type != "competition" || r.Status is not (null or "valid") || r.Placement is not (1 or 2 or 3))
+        if (RecordRules.MedalType(r) is not { } type)
         {
-            await ExecuteAsync(c, tx, "UPDATE medals SET result_id=NULL WHERE result_id=$id", ("$id", r.Id));
+            // Corrections remove linked medals; actual result deletion preserves history through ON DELETE SET NULL.
+            await ExecuteAsync(c, tx, "DELETE FROM medals WHERE result_id=$id", ("$id", r.Id));
             return;
         }
 
@@ -383,7 +405,7 @@ public sealed partial class LocalDatabase
         {
             medal.AthleteId = r.AthleteId;
             medal.ResultId = r.Id;
-            medal.Type = r.Placement switch { 1 => "gold", 2 => "silver", _ => "bronze" };
+            medal.Type = type;
             medal.CompetitionName = r.CompetitionName ?? "";
             medal.Location = r.Location;
             medal.DisciplineId = r.DisciplineId;
@@ -399,40 +421,54 @@ public sealed partial class LocalDatabase
             return;
         }
 
-        var allResults = await ReadAsync(c, tx, "SELECT * FROM results", ReadResult);
         var athletes = await ReadAsync(c, tx, "SELECT * FROM athletes", ReadAthlete);
         var disciplines = await ReadAsync(c, tx, "SELECT * FROM disciplines", ReadDiscipline);
-        (long Athlete, long Discipline, double? Weight, int? Height) Group(Result r)
-        {
-            var d = disciplines.FirstOrDefault(x => x.Id == r.DisciplineId);
-            return (r.AthleteId, r.DisciplineId, d?.Category == "throws" ? r.EquipmentWeight : null, d?.Category == "hurdles" ? r.HurdleHeight : null);
-        }
-
-        var groups = affected.Select(Group).ToHashSet();
-        var results = allResults.Where(r => groups.Contains(Group(r))).ToList();
-        foreach (var r in RecordRules.Recalculate(results, athletes, disciplines))
-        {
-            await ExecuteAsync(c, tx, "UPDATE results SET is_personal_best=$pb,is_season_best=$sb WHERE id=$id", ("$pb", r.IsPersonalBest), ("$sb", r.IsSeasonBest), ("$id", r.Id));
-        }
-
         var goalGroups = affected.Select(r => (r.AthleteId, r.DisciplineId)).ToHashSet();
+        var related = new List<Result>();
+        foreach (var (athleteId, disciplineId) in goalGroups)
+        {
+            related.AddRange(await ReadResultsAsync(c, tx, athleteId, disciplineId));
+        }
+
+        var byId = disciplines.ToDictionary(d => d.Id);
+        var groups = affected.Select(r => (r.AthleteId, r.DisciplineId, RecordRules.Equipment(r, byId[r.DisciplineId]))).ToHashSet();
+        var results = related.Where(r => groups.Contains((r.AthleteId, r.DisciplineId, RecordRules.Equipment(r, byId[r.DisciplineId]))));
+        await RecalculateRecordsAsync(c, tx, results, athletes, disciplines);
+
         foreach (var goal in (await ReadAsync(c, tx, "SELECT * FROM goals WHERE status='active'", ReadGoal)).Where(g => goalGroups.Contains((g.AthleteId, g.DisciplineId))))
         {
-            var d = disciplines.Single(x => x.Id == goal.DisciplineId);
-            var achieved = allResults.Where(r => r.AthleteId == goal.AthleteId && r.DisciplineId == goal.DisciplineId && (r.Status is null or "valid") && (d.LowerIsBetter ? r.Value <= goal.TargetValue : r.Value >= goal.TargetValue)).OrderBy(r => r.Date).FirstOrDefault();
-            if (achieved is not null)
+            var d = byId[goal.DisciplineId];
+            await UpdateGoalAchievementAsync(c, tx, goal, related, d);
+        }
+    }
+
+    private static async Task UpdateGoalAchievementAsync(SqliteConnection c, SqliteTransaction tx, Goal goal, IEnumerable<Result> results, Discipline discipline)
+    {
+        var achieved = results.Where(r => r.AthleteId == goal.AthleteId && r.DisciplineId == goal.DisciplineId && RecordRules.IsValid(r) && (discipline.LowerIsBetter ? r.Value <= goal.TargetValue : r.Value >= goal.TargetValue)).OrderBy(r => r.Date).FirstOrDefault();
+        if (achieved is not null)
+        {
+            await ExecuteAsync(c, tx, "UPDATE goals SET status='achieved',achieved_at=$date WHERE id=$id", ("$date", achieved.Date), ("$id", goal.Id));
+        }
+    }
+
+    private static async Task RecalculateRecordsAsync(SqliteConnection c, SqliteTransaction tx, IEnumerable<Result> results, IEnumerable<Athlete> athletes, IEnumerable<Discipline> disciplines)
+    {
+        // Results come straight from this transaction, so unchanged flags need no write.
+        var stored = results.ToList();
+        foreach (var (old, r) in stored.Zip(RecordRules.Recalculate(stored, athletes, disciplines)))
+        {
+            if (old.IsPersonalBest == r.IsPersonalBest && old.IsSeasonBest == r.IsSeasonBest)
             {
-                await ExecuteAsync(c, tx, "UPDATE goals SET status='achieved',achieved_at=$date WHERE id=$id", ("$date", achieved.Date), ("$id", goal.Id));
+                continue;
             }
+
+            await ExecuteAsync(c, tx, "UPDATE results SET is_personal_best=$pb,is_season_best=$sb WHERE id=$id", ("$pb", r.IsPersonalBest), ("$sb", r.IsSeasonBest), ("$id", r.Id));
         }
     }
 
     private static async Task VerifyTableAsync(SqliteConnection c, SqliteConnection baseline, string table)
     {
-        await using var cmd = c.CreateCommand();
-        cmd.CommandText = "SELECT sql FROM sqlite_master WHERE type='table' AND name=$name";
-        cmd.Parameters.AddWithValue("$name", table);
-        var sql = (string?)await cmd.ExecuteScalarAsync() ?? throw new InvalidDataException($"Version 20 is incomplete: missing table {table}.");
+        var sql = (string?)await ScalarAsync(c, null, "SELECT sql FROM sqlite_master WHERE type='table' AND name=$name", ("$name", table)) ?? throw new InvalidDataException($"Version 20 is incomplete: missing table {table}.");
         var columns = await ColumnSignaturesAsync(c, table);
         var expectedColumns = await ColumnSignaturesAsync(baseline, table);
         foreach (var (columnName, signature) in expectedColumns)
@@ -450,7 +486,7 @@ public sealed partial class LocalDatabase
             throw new InvalidDataException($"Version 20 has missing or incompatible foreign keys on {table}.");
         }
 
-        if (table == "disciplines" && sourceArray.Any(s => !sql.Contains(s)))
+        if (table == "disciplines" && AddedCategories.Any(s => !sql.Contains(s)))
         {
             throw new InvalidDataException("Version 20 disciplines CHECK constraint is incomplete.");
         }

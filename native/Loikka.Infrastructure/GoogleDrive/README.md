@@ -26,12 +26,11 @@ authentication can refresh once. Creates are not blindly retried after an
 unknown outcome. Upload first checks for an existing same-name object; duplicate
 same-name files/folders require resolution instead of arbitrary selection.
 
-`DriveBackupService` receives the local database and optional release/reopen
-callbacks. The caller must serialize writes throughout restore and retain a
-stable per-root instance lock across directory swaps. The WinUI app holds its
-sibling `<root>.instance.lock` throughout; callbacks are no-op because database
-connections are operation-scoped with pooling disabled. A caller that owns
-persistent handles must release and reopen those handles in the callbacks.
+`DriveBackupService` receives the local database. The caller must serialize
+writes throughout restore and retain a stable per-root instance lock across
+directory swaps. The WinUI app holds its sibling `<root>.instance.lock`
+throughout. Database connections are operation-scoped with pooling disabled, so
+no handles stay open during the swap.
 
 Upload takes a SQLite backup snapshot and recursively selects media. Category
 flags are enforced even for individual selections. `SelectedPhotoIds = null`

@@ -60,11 +60,15 @@ function Invoke-WorkloadCases {
             Go-To 'Results'
             $null = Wait-Control ('ResultRow' + $script:Workload.firstResult)
         }
+        Invoke-Control 'ToggleAllResults'
+        Assert-WindowText 'Näytä sivuittain'
         Measure-OwnedStep 'result-scroll-bottom-top' $iteration { Scroll-OwnedList ('ResultRow' + $script:Workload.firstResult) }
         Measure-OwnedStep 'statistics-chart-navigation' $iteration {
             Go-To 'Statistics'
             $null = Wait-Control 'StatsSeason'
-            $chartCondition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Kaavion arvot aikajärjestyksessä')
+            Expand-Section 'ProgressValues'
+            Expand-Section 'SeasonValues'
+            $chartCondition = New-Condition 'Name' 'Kaavion arvot aikajärjestyksessä'
             $null = Wait-Until { $script:Window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $chartCondition).Count -eq 2 } 'two workload chart data lists'
         }
         Measure-OwnedStep 'gallery-navigation' $iteration {
@@ -98,7 +102,7 @@ function Invoke-WorkloadCases {
     }
     $summary = foreach ($group in $script:Measurements | Group-Object { $_.operation }) {
         $values = @($group.Group.milliseconds | Sort-Object)
-        [ordered]@{ operation = $group.Name; samples = $values.Count; p50Milliseconds = $values[[int][Math]::Ceiling($values.Count * .5) - 1]; p95Milliseconds = $values[[int][Math]::Ceiling($values.Count * .95) - 1] }
+        [ordered]@{ operation = $group.Name; samples = $values.Count; p50Milliseconds = $values[[int][Math]::Ceiling($values.Count * .5) - 1]; maxMilliseconds = $values[-1] }
     }
     [ordered]@{
         artifactIdentity = $script:ArtifactIdentity

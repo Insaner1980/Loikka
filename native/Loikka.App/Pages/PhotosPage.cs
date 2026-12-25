@@ -1,6 +1,5 @@
 using Loikka.Core.Models;
 using Loikka_App.Services;
-using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
 
@@ -8,38 +7,28 @@ namespace Loikka_App.Pages;
 
 public sealed partial class PhotosPage : NativePage
 {
-    private const string CompetitionsKey = "competitions";
-    private ListView? list;
+    internal const string CompetitionsKey = "competitions";
     public PhotosPage(AppSession session) : base(session, "Photos", "Kuvat")
     {
         Command("Lisää kuva", Symbol.Add, Add, "AddPhoto");
-        Command("Peruuta valinta", Symbol.Cancel, () => list?.SelectedItems.Clear());
+        Command("Peruuta valinta", Symbol.Cancel, ClearSelection);
         Command("Poista valitut", Symbol.Delete, () => _ = Act(async () =>
         {
             var photos = Selected();
-            if (photos.Count == 0 || !await Session.Confirm("Poista kuvat?", $"Poistetaan {photos.Count} kuvaa Loikan omasta kuvakirjastosta. Alkuperäisiä ulkopuolisia lähdetiedostoja ei poisteta."))
+            if (photos.Count == 0 || !await Session.Confirm("Poista kuvat?", $"Poistetaan {photos.Count} kuvan galleriatiedot. Kuva- ja pikkukuvatiedostot voidaan poistaa Loikan kuvakansioista, jos niitä ei käytetä muissa kuvissa tai profiileissa. Ulkopuoliset alkuperäistiedostot säilyvät."))
             {
                 return;
             }
 
-            var files = new NativeFiles(Session);
-            foreach (var photo in photos)
-            {
-                await files.DeletePhoto(photo);
-            }
-
+            await new NativeFiles(Session).DeletePhotos(photos);
             await Refresh();
         }));
         Command("Liitä urheilijaan", Symbol.People, () => _ = Act(() => Reassign(false)));
         Command("Liitä kilpailuun", Symbol.Calendar, () => _ = Act(() => Reassign(true)));
     }
 
-    private List<Photo> Selected() => list?.SelectedItems.OfType<DisplayRow>().Select(r => (Photo)r.Data).ToList() ?? [];
-    public override void Add() => _ = Act(async () =>
-    {
-        await PhotoActions.Add(Session);
-        await Refresh();
-    });
+    private List<Photo> Selected() => SelectedRows().Select(r => (Photo)r.Data).ToList();
+    private void Add() => Open(() => PhotoActions.Add(Session));
     private async Task Reassign(bool competition)
     {
         var photos = Selected();
@@ -49,9 +38,9 @@ public sealed partial class PhotosPage : NativePage
         }
 
         var form = Ui.Form();
-        var choices = competition ? (await Session.Run(db => db.GetCompetitionsAsync())).Select(c => new Choice(c.Id.ToString(), c.Name)) : (await Session.Run(db => db.GetAthletesAsync())).Select(a => new Choice(a.Id.ToString(), $"{a.FirstName} {a.LastName}"));
+        var choices = competition ? Ui.Choices(await Session.Run(db => db.GetCompetitionsAsync())) : Ui.Choices(await Session.Run(db => db.GetAthletesAsync()));
         var target = Ui.Select(form, competition ? "Kilpailu" : "Urheilija", choices, null, "PhotoReassignTarget");
-        await Session.Edit("Liitä valitut kuvat", form, async () =>
+        var changed = await Session.Edit("Liitä valitut kuvat", form, async () =>
         {
             long targetId = Ui.Id(target);
             if (targetId == 0)
@@ -59,42 +48,46 @@ public sealed partial class PhotosPage : NativePage
                 throw new InvalidDataException("Valitse kohde.");
             }
 
-            foreach (var photo in photos)
-            {
-                await Session.Run(db => db.SavePhotoAsync(photo with { EntityType = competition ? CompetitionsKey : "athletes", EntityId = targetId }));
-            }
+            await Session.Run(db => db.ReassignPhotosAsync(photos.Select(p => p.Id), competition ? CompetitionsKey : "athletes", targetId));
         });
-        await Refresh();
+        if (changed) await Refresh();
     }
 
-    protected override async Task Load()
+    protected override async Task Load(int request)
     {
-        var photos = await Session.Run(db => db.GetPhotosAsync());
-        var athletes = await Session.Run(db => db.GetAthletesAsync());
-        var competitions = await Session.Run(db => db.GetCompetitionsAsync());
-        var participants = await Session.Run(db => db.GetParticipantsAsync());
-        if (!Active)
+        var (photos, athletes, competitions, participants) = await Session.Run(async db => (
+            await db.GetPhotosAsync(),
+            await db.GetAthletesAsync(),
+            await db.GetCompetitionsAsync(),
+            (await db.GetParticipantsAsync()).Select(p => (p.CompetitionId, p.AthleteId)).ToHashSet()));
+        var people = athletes.ToDictionary(a => a.Id);
+        var events = competitions.ToDictionary(c => c.Id);
+        if (!IsCurrent(request))
         {
             return;
         }
 
         Body.Children.Clear();
         var files = new NativeFiles(Session);
-        var athlete = Ui.Select(Body, "Urheilija", new[] { new Choice("", "Kaikki urheilijat") }.Concat(athletes.Select(a => new Choice(a.Id.ToString(), $"{a.FirstName} {a.LastName}"))), "", "PhotoAthleteFilter");
-        var competition = Ui.Select(Body, "Kilpailu", new[] { new Choice("", "Kaikki kilpailut") }.Concat(competitions.Select(c => new Choice(c.Id.ToString(), c.Name))), "", "PhotoCompetitionFilter");
-        var year = Ui.Select(Body, "Vuosi", new[] { new Choice("", "Kaikki vuodet") }.Concat(photos.Where(p => p.CreatedAt.Length >= 4).Select(p => p.CreatedAt[..4]).Distinct().OrderDescending().Select(y => new Choice(y, y))), "", "PhotoYearFilter");
-        var count = Ui.Text("");
+        var athlete = Ui.Select("Urheilija", Ui.Choices(athletes, "Kaikki urheilijat"), "", "PhotoAthleteFilter");
+        var competition = Ui.Select("Kilpailu", Ui.Choices(competitions, "Kaikki kilpailut"), "", "PhotoCompetitionFilter");
+        var year = Ui.Select("Vuosi", Ui.Choices(photos.Where(p => p.CreatedAt.Length >= 4).Select(p => p.CreatedAt[..4]).Distinct().OrderDescending(), "Kaikki vuodet"), "", "PhotoYearFilter");
+        Body.Children.Add(Ui.Columns((athlete, 1), (competition, 1.15), (year, .65)));
+        var count = Ui.Secondary("");
         Body.Children.Add(count);
         var host = new StackPanel();
         Body.Children.Add(host);
         void Draw()
         {
-            var selectedIds = Selected().Select(p => p.Id).ToHashSet();
-            var filtered = photos.Where(p => MatchesPhoto(p, Ui.Id(athlete), Ui.Id(competition), Ui.Key(year), participants)).OrderByDescending(p => p.CreatedAt).ThenByDescending(p => p.Id).ToList();
-            var rows = filtered.Select(p => new DisplayRow(p.Id, p.EventName ?? competitions.FirstOrDefault(c => p.EntityType == CompetitionsKey && c.Id == p.EntityId)?.Name ?? p.OriginalName, $"{athletes.FirstOrDefault(a => p.EntityType == "athletes" && a.Id == p.EntityId)?.FirstName} · {Ui.Date(p.CreatedAt.Split(' ')[0])}", p, files.ImageUri(p.ThumbnailPath is not null && File.Exists(files.Resolve(p.ThumbnailPath)) ? p.ThumbnailPath : p.FilePath))).ToList();
+            var selectedIds = SelectedRows().Select(r => r.Id).ToHashSet();
+            var (athleteId, competitionId, selectedYear) = (Ui.Id(athlete), Ui.Id(competition), Ui.Key(year));
+            var filtered = photos.Where(p => MatchesPhoto(p, athleteId, competitionId, selectedYear, participants)).OrderByDescending(p => p.CreatedAt).ThenByDescending(p => p.Id).ToList();
+            var rows = filtered.Select(p => Row(p, people, events, files)).ToList();
             host.Children.Clear();
-            list = Ui.List(rows, "PhotoRow", row => Session.Window.ShowViewer(filtered, filtered.FindIndex(p => p.Id == row.Id), () => _ = Act(Refresh)), true);
-            list.SelectionChanged += (_, _) => count.Text = $"{filtered.Count} kuvaa · {list.SelectedItems.Count} valittuna";
+            var list = new GridView();
+            Ui.Bind(list, rows, "PhotoRow", row => Session.Window.ShowViewer(filtered, filtered.FindIndex(p => p.Id == row.Id), () => _ = Act(Refresh)), "PhotoTemplate");
+            SelectionCommands(list);
+            list.SelectionChanged += (_, _) => count.Text = CountText(filtered.Count, list.SelectedItems.Count);
             foreach (var row in rows.Where(r => selectedIds.Contains(r.Id)))
             {
                 list.SelectedItems.Add(row);
@@ -102,11 +95,11 @@ public sealed partial class PhotosPage : NativePage
 
             if (filtered.Count == 0)
             {
-                host.Children.Add(Ui.Text("Ei kuvia valituilla suodattimilla."));
+                host.Children.Add(Ui.Secondary("Ei kuvia valituilla suodattimilla."));
             }
 
             host.Children.Add(list);
-            count.Text = $"{filtered.Count} kuvaa · {list.SelectedItems.Count} valittuna";
+            count.Text = CountText(filtered.Count, list.SelectedItems.Count);
         }
 
         athlete.SelectionChanged += (_, _) => Draw();
@@ -114,32 +107,46 @@ public sealed partial class PhotosPage : NativePage
         year.SelectionChanged += (_, _) => Draw();
         Draw();
     }
-    private static bool MatchesPhoto(Photo p, long athleteId, long competitionId, string year, List<CompetitionParticipant> participants) => (athleteId == 0 || p.EntityType == "athletes" && p.EntityId == athleteId || p.EntityType == CompetitionsKey && participants.Any(x => x.CompetitionId == p.EntityId && x.AthleteId == athleteId)) && (competitionId == 0 || p.EntityType == CompetitionsKey && p.EntityId == competitionId) && (year == "" || p.CreatedAt.StartsWith(year));
+    private static string CountText(int count, int selected) => Ui.Count(count, "kuva", "kuvaa") + (selected > 0 ? $", {selected} valittuna" : "");
 
+    private static DisplayRow Row(Photo p, Dictionary<long, Athlete> athletes, Dictionary<long, Competition> competitions, NativeFiles files)
+    {
+        var competition = p.EntityType == CompetitionsKey ? competitions.GetValueOrDefault(p.EntityId) : null;
+        var athlete = p.EntityType == "athletes" ? athletes.GetValueOrDefault(p.EntityId) : null;
+        bool thumbnail = p.ThumbnailPath is not null && File.Exists(files.Resolve(p.ThumbnailPath));
+        return new DisplayRow(p.Id, p.EventName ?? competition?.Name ?? p.OriginalName,
+            Ui.Join(athlete?.FirstName, Ui.Date(p.CreatedAt.Split(' ')[0])), p, files.ImageUri(thumbnail ? p.ThumbnailPath : p.FilePath)?.AbsoluteUri);
+    }
+
+    private static bool MatchesPhoto(Photo p, long athleteId, long competitionId, string year, HashSet<(long, long)> participants) =>
+        (athleteId == 0 || p.EntityType == "athletes" && p.EntityId == athleteId ||
+            p.EntityType == CompetitionsKey && participants.Contains((p.EntityId, athleteId))) &&
+        (competitionId == 0 || p.EntityType == CompetitionsKey && p.EntityId == competitionId) &&
+        (year == "" || p.CreatedAt.StartsWith(year));
 }
 
 internal static class PhotoActions
 {
-    private const string CompetitionsKey = "competitions";
-    public static async Task Add(AppSession session)
+    public static async Task<bool> Add(AppSession session)
     {
         var files = new NativeFiles(session);
-        string? selected = await files.Pick(".jpg", ".jpeg", ".png", ".gif", ".webp");
+        string? selected = await files.PickImage();
         if (selected is null)
         {
-            return;
+            return false;
         }
 
-        var athletes = await session.Run(db => db.GetAthletesAsync());
-        var competitions = await session.Run(db => db.GetCompetitionsAsync());
+        var (athletes, competitions) = await session.Run(async db => (
+            await db.GetAthletesAsync(),
+            await db.GetCompetitionsAsync()));
         var form = Ui.Form();
         form.Children.Add(new Image { Source = new BitmapImage(new Uri(selected)), Height = 200, Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform });
-        var athlete = Ui.Select(form, "Urheilija", athletes.Select(a => new Choice(a.Id.ToString(), $"{a.FirstName} {a.LastName}")), null, "PhotoAthlete");
-        var competition = Ui.Select(form, "Kilpailu", new[] { new Choice("", "Muu tapahtuma / urheilijan kuva") }.Concat(competitions.Select(c => new Choice(c.Id.ToString(), c.Name))), "", "PhotoCompetition");
+        var athlete = Ui.Select(form, "Urheilija", Ui.Choices(athletes), null, "PhotoAthlete");
+        var competition = Ui.Select(form, "Kilpailu", Ui.Choices(competitions, "Muu tapahtuma / urheilijan kuva"), "", "PhotoCompetition");
         var caption = Ui.Field(form, "Tapahtuman nimi", null, "PhotoCaption");
-        await session.Edit("Lisää kuva", form, async () =>
+        return await session.Edit("Lisää kuva", form, async () =>
         {
-            string entity = Ui.Id(competition) > 0 ? CompetitionsKey : "athletes";
+            string entity = Ui.Id(competition) > 0 ? PhotosPage.CompetitionsKey : "athletes";
             long id = Ui.Id(competition) > 0 ? Ui.Id(competition) : Ui.Id(athlete);
             await files.AddPhoto(selected, entity, id, Ui.Optional(caption.Text));
         });

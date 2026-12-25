@@ -1,3 +1,4 @@
+using Loikka.Core.Models;
 using Loikka.Infrastructure.Database;
 using Loikka.Infrastructure.Migration;
 using Microsoft.Data.Sqlite;
@@ -12,35 +13,19 @@ public sealed partial class DriveBackupService
     private const string DatabaseFileName = "loikka.db";
     private readonly DriveClient drive;
     private readonly LocalDatabase database;
-    private readonly Func<Task>? releaseHandles;
-    private readonly Func<Task>? reopenHandles;
     private readonly SemaphoreSlim transferGate = new(1, 1);
-    private static readonly JsonSerializerOptions Json = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        PropertyNameCaseInsensitive = true,
-        WriteIndented = true
-    };
     private static readonly string[] retainedLocalFiles = new[] { "native-preferences.json", "google-tokens.dpapi" };
 
-    public DriveBackupService(DriveClient drive, LocalDatabase database, Func<Task>? releaseHandles = null, Func<Task>? reopenHandles = null)
+    public DriveBackupService(DriveClient drive, LocalDatabase database)
     {
         this.drive = drive;
         this.database = database;
-        this.releaseHandles = releaseHandles;
-        this.reopenHandles = reopenHandles;
     }
 
     public IReadOnlyList<LocalPhoto> ListLocalPhotos()
     {
         var result = new List<LocalPhoto>();
-        foreach (var category in new[]
-        {
-            PhotosKey,
-            "profile_photos"
-        }
-
-        )
+        foreach (var category in new[] { PhotosKey, "profile_photos" })
         {
             var folder = Path.Combine(database.RootPath, category);
             if (!Directory.Exists(folder))
@@ -52,7 +37,7 @@ public sealed partial class DriveBackupService
             {
                 var relative = Path.GetRelativePath(database.RootPath, file).Replace('\\', '/');
                 DrivePaths.Resolve(database.RootPath, relative);
-                result.Add(new(file, Path.GetFileName(file), category, relative, new FileInfo(file).Length));
+                result.Add(new(file, Path.GetFileName(file), category, relative));
             }
         }
 
@@ -105,8 +90,9 @@ public sealed partial class DriveBackupService
         }
 
         var root = await drive.RootAsync(false, token) ?? throw new DriveException("missing", "Loikan Google Drive -kansiota ei löytynyt.");
-        var (_, manifest) = await ResolveRestoreIdentityAsync(root, backupId, includeDatabase, token);
-        var photos = await drive.ListPhotosAsync(token);
+        var files = await drive.ChildrenAsync(root, token);
+        var (_, manifestId, manifest) = await ResolveRestoreIdentityAsync(files, backupId, includeDatabase, token);
+        var photos = await drive.ListPhotosAsync(files, manifestId, manifest, token);
         if (manifest is null)
         {
             return photos;
@@ -116,21 +102,22 @@ public sealed partial class DriveBackupService
         return photos.Where(x => ids.Contains(x.Id)).ToArray();
     }
 
-    private async Task<(DriveBackup? Backup, DriveManifest? Manifest)> ResolveRestoreIdentityAsync(string root, string? backupId, bool includeDatabase, CancellationToken token)
+    private async Task<(DriveBackup? Backup, string? ManifestId, DriveManifest? Manifest)> ResolveRestoreIdentityAsync(
+        IReadOnlyList<DriveClient.DriveFile> files, string? backupId, bool includeDatabase, CancellationToken token)
     {
         if (!includeDatabase && backupId is null)
         {
-            return (null, null);
+            return (null, null, null);
         }
 
-        var backups = await drive.ListBackupsAsync(token);
+        var backups = DriveClient.Backups(files);
         var backup = backups.FirstOrDefault(x => backupId is null || x.Id == backupId);
         if (backup is null)
         {
             throw new DriveException("missing", "Valittua varmuuskopiota ei löytynyt Loikan kansiosta.");
         }
 
-        var manifests = (await drive.ChildrenAsync(root, token)).Where(x => x.Name == backup.Name + ".manifest.json").ToArray();
+        var manifests = files.Where(x => x.Name == backup.Name + ".manifest.json").ToArray();
         if (manifests.Length > 1)
         {
             throw new InvalidDataException("Varmuuskopion manifesti on epäselvä.");
@@ -139,7 +126,7 @@ public sealed partial class DriveBackupService
         DriveManifest? manifest = null;
         if (manifests.Length == 1)
         {
-            manifest = JsonSerializer.Deserialize<DriveManifest>(await drive.DownloadAsync(manifests[0].Id, token), Json) ?? throw new InvalidDataException("Varmuuskopion manifesti on tyhjä.");
+            manifest = JsonSerializer.Deserialize<DriveManifest>(await drive.DownloadAsync(manifests[0].Id, token), LegacyJson.Options) ?? throw new InvalidDataException("Varmuuskopion manifesti on tyhjä.");
             if (manifest.Format != "loikka-native-drive" || manifest.Version != 1 || manifest.DatabaseId != backup.Id)
             {
                 throw new InvalidDataException("Varmuuskopion manifestiversiota tai tietokantalinkkiä ei tueta.");
@@ -155,7 +142,21 @@ public sealed partial class DriveBackupService
             throw new InvalidDataException("Natiivin varmuuskopion manifesti puuttuu. Keskeneräistä siirtoa ei palautettu.");
         }
 
-        return (backup, manifest);
+        return (backup, manifests.FirstOrDefault()?.Id, manifest);
+    }
+
+    /// <summary>A temporary file that another program still holds must not hide the outcome of the transfer.</summary>
+    private static void DeleteStage(string? stage)
+    {
+        if (stage is null || !Directory.Exists(stage)) return;
+        try
+        {
+            Directory.Delete(stage, true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // The copy stays beside the data root; the next transfer uses a new name.
+        }
     }
 
     public async Task<DriveTransferReport> UploadAsync(DriveSelection selection, CancellationToken token = default)
@@ -206,7 +207,7 @@ public sealed partial class DriveBackupService
 
             var manifest = new DriveManifest("loikka-native-drive", 1, backupId, databaseHash, entries);
             currentItem = backupId is null ? "loikka_media_" + stamp + ".manifest.json" : backupName + ".manifest.json";
-            await drive.UploadAsync(root, currentItem, JsonSerializer.SerializeToUtf8Bytes(manifest, Json), "application/json", token);
+            await drive.UploadAsync(root, currentItem, JsonSerializer.SerializeToUtf8Bytes(manifest, LegacyJson.Options), "application/json", token);
             if (selection.IncludeDatabase && (!selection.IncludeGalleryPhotos || !selection.IncludeProfilePhotos || selection.SelectedPhotoIds is not null))
             {
                 warnings.Add("Varmuuskopio sisältää vain valitut kuvat. Tietokannan muita kuvaliitteitä ei voi palauttaa tästä kopiosta.");
@@ -224,11 +225,7 @@ public sealed partial class DriveBackupService
         }
         finally
         {
-            if (stage is not null && Directory.Exists(stage))
-            {
-                Directory.Delete(stage, true);
-            }
-
+            DeleteStage(stage);
             transferGate.Release();
         }
     }
@@ -245,14 +242,15 @@ public sealed partial class DriveBackupService
             }
 
             var root = await drive.RootAsync(false, token) ?? throw new DriveException("missing", "Loikan Google Drive -kansiota ei löytynyt.");
-            var (backup, manifest) = await ResolveRestoreIdentityAsync(root, backupId, selection.IncludeDatabase, token);
+            var files = await drive.ChildrenAsync(root, token);
+            var (backup, manifestId, manifest) = await ResolveRestoreIdentityAsync(files, backupId, selection.IncludeDatabase, token);
             var needPhotos = (selection.IncludeGalleryPhotos || selection.IncludeProfilePhotos) && selection.SelectedPhotoIds is not { Count: 0 };
-            var cloud = needPhotos ? await drive.ListPhotosAsync(token) : [];
+            var cloud = needPhotos ? await drive.ListPhotosAsync(files, manifestId, manifest, token) : [];
             var allowed = cloud.Where(x => CategorySelected(x.Folder, selection)).ToArray();
             var chosen = SelectRestorePhotos(manifest, allowed, needPhotos, selection);
             stage = database.RootPath + ".drive-restore-" + Guid.NewGuid().ToString("N");
             Directory.CreateDirectory(stage);
-            await database.CreateSnapshotAsync(Path.Combine(stage, DatabaseFileName));
+            if (!selection.IncludeDatabase) await database.CreateSnapshotAsync(Path.Combine(stage, DatabaseFileName));
             CopyRetainedFiles(stage);
             var warnings = new List<string>();
             await DownloadDatabaseAsync(stage, selection, backup, manifest, token);
@@ -268,17 +266,13 @@ public sealed partial class DriveBackupService
             }
 
             token.ThrowIfCancellationRequested();
-            var retained = await SnapshotRestoreService.RestoreSnapshotAsync(stage, database.RootPath, releaseHandles ?? (() => Task.CompletedTask), reopenHandles ?? (() => Task.CompletedTask), token);
+            var retained = await SnapshotRestoreService.RestoreSnapshotAsync(stage, database.RootPath, cancellationToken: token);
             stage = null;
             return new(chosen.Count + (selection.IncludeDatabase ? 1 : 0), backup?.Id, warnings, retained);
         }
         finally
         {
-            if (stage is not null && Directory.Exists(stage))
-            {
-                Directory.Delete(stage, true);
-            }
-
+            DeleteStage(stage);
             transferGate.Release();
         }
     }
@@ -288,85 +282,13 @@ public sealed partial class DriveBackupService
         await using var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Path.Combine(stage, DatabaseFileName), Mode = SqliteOpenMode.ReadWrite, Pooling = false, ForeignKeys = true }.ToString());
         await c.OpenAsync(token);
         await LocalDatabase.VerifySchemaAsync(c);
-#pragma warning disable S6966 // Microsoft.Data.Sqlite async transaction APIs execute synchronously (learn.microsoft.com/dotnet/standard/data/sqlite/async).
-        using var tx = c.BeginTransaction();
-#pragma warning restore S6966
-        var triggers = new List<(string Name, string Sql)>();
-        await using (var cmd = c.CreateCommand())
+        await LocalDatabase.RemapMediaAsync(c, suspendPhotoTriggers: true, (table, column, id, path) =>
         {
-            cmd.Transaction = tx;
-            cmd.CommandText = "SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name IN ('athletes','photos')";
-            await using var r = await cmd.ExecuteReaderAsync(token);
-            while (await r.ReadAsync(token))
-            {
-                triggers.Add((r.GetString(0), r.GetString(1)));
-            }
-        }
-
-        foreach (var trigger in triggers)
-        {
-            await using var cmd = c.CreateCommand();
-            cmd.Transaction = tx;
-#pragma warning disable S2077 // SQLite trigger names come from sqlite_master and are quoted with embedded quotes escaped.
-            cmd.CommandText = "DROP TRIGGER \"" + trigger.Name.Replace("\"", "\"\"") + "\"";
-#pragma warning restore S2077
-            await cmd.ExecuteNonQueryAsync(token);
-        }
-
-        foreach (var field in new[]
-        {
-            (Table: "athletes", Column: "photo_path", Category: "profile_photos"),
-            (Table: PhotosKey, Column: "file_path", Category: PhotosKey),
-            (Table: PhotosKey, Column: "thumbnail_path", Category: PhotosKey)
-        }
-
-        )
-        {
-            var rows = new List<(long Id, string Path)>();
-            await using (var query = c.CreateCommand())
-            {
-                query.Transaction = tx;
-#pragma warning disable S2077 // Table and column identifiers come only from the three fixed media field mappings; values are parameters.
-                query.CommandText = $"SELECT id,{field.Column} FROM {field.Table} WHERE {field.Column} IS NOT NULL";
-#pragma warning restore S2077
-                await using var r = await query.ExecuteReaderAsync(token);
-                while (await r.ReadAsync(token))
-                {
-                    rows.Add((r.GetInt64(0), r.GetString(1)));
-                }
-            }
-
-            foreach (var row in rows)
-            {
-                var resolved = ResolveRestoredReference(stage, row.Path, field.Category, allowLegacyFallback, downloadedLegacyPaths);
-                if (resolved is null)
-                {
-                    warnings.Add($"Puuttuva kuvaliite säilytettiin: {field.Table}.{field.Column} #{row.Id}.");
-                    continue;
-                }
-
-                await using var update = c.CreateCommand();
-                update.Transaction = tx;
-#pragma warning disable S2077 // Table and column identifiers come only from the three fixed media field mappings; values are parameters.
-                update.CommandText = $"UPDATE {field.Table} SET {field.Column}=$path WHERE id=$id";
-#pragma warning restore S2077
-                update.Parameters.AddWithValue("$path", resolved);
-                update.Parameters.AddWithValue("$id", row.Id);
-                await update.ExecuteNonQueryAsync(token);
-            }
-        }
-
-        foreach (var trigger in triggers)
-        {
-            await using var cmd = c.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandText = trigger.Sql;
-            await cmd.ExecuteNonQueryAsync(token);
-        }
-
-#pragma warning disable S6966 // Microsoft.Data.Sqlite async transaction APIs execute synchronously (learn.microsoft.com/dotnet/standard/data/sqlite/async).
-        tx.Commit();
-#pragma warning restore S6966
+            var category = table == "athletes" ? "profile_photos" : PhotosKey;
+            var resolved = ResolveRestoredReference(stage, path, category, allowLegacyFallback, downloadedLegacyPaths);
+            if (resolved is null) warnings.Add($"Puuttuva kuvaliite säilytettiin: {table}.{column} #{id}.");
+            return resolved;
+        }, token);
     }
 
     [System.Text.RegularExpressions.GeneratedRegex(@"^loikka_backup_\d{8}_\d{6}_[0-9a-f]{8}\.db$")]
@@ -396,20 +318,22 @@ public sealed partial class DriveBackupService
 
     private List<(CloudPhoto Photo, string Relative, DriveManifestEntry? Entry)> SelectRestorePhotos(DriveManifest? manifest, CloudPhoto[] allowed, bool needPhotos, DriveSelection selection)
     {
+        var selected = selection.SelectedPhotoIds?.ToHashSet(StringComparer.Ordinal);
         List<(CloudPhoto Photo, string Relative, DriveManifestEntry? Entry)> chosen;
         if (manifest is not null)
         {
             chosen = [];
+            var byId = allowed.ToDictionary(x => x.Id);
             foreach (var entry in manifest.Media)
             {
                 var category = entry.RelativePath.Replace('\\', '/').Split('/')[0];
                 DrivePaths.Resolve(database.RootPath, entry.RelativePath);
-                if (!RestorePhotoSelected(needPhotos, category, selection, entry.Id))
+                if (!needPhotos || !CategorySelected(category, selection) || selected?.Contains(entry.Id) == false)
                 {
                     continue;
                 }
 
-                var photo = allowed.SingleOrDefault(x => x.Id == entry.Id) ?? throw new InvalidDataException("Manifestin kuva puuttuu Loikan odotetusta kuvakansiosta.");
+                var photo = byId.GetValueOrDefault(entry.Id) ?? throw new InvalidDataException("Manifestin kuva puuttuu Loikan odotetusta kuvakansiosta.");
                 if (photo.Folder != category)
                 {
                     throw new InvalidDataException("Manifestin kuvaluokka ei vastaa Drive-kansiota.");
@@ -420,10 +344,10 @@ public sealed partial class DriveBackupService
         }
         else
         {
-            chosen = allowed.Where(x => selection.SelectedPhotoIds is null || selection.SelectedPhotoIds.Contains(x.Id)).Select(x => (x, x.RelativePath, x.Sha256 is null ? null : new DriveManifestEntry(x.Id, x.RelativePath, x.Sha256, x.SizeBytes ?? -1))).ToList();
+            chosen = allowed.Where(x => selected is null || selected.Contains(x.Id)).Select(x => (x, x.RelativePath, x.Sha256 is null ? null : new DriveManifestEntry(x.Id, x.RelativePath, x.Sha256, x.SizeBytes ?? -1))).ToList();
         }
 
-        ValidateRestoreSelection(chosen, selection);
+        ValidateRestoreSelection(chosen, selected);
         return chosen;
     }
 
@@ -446,7 +370,8 @@ public sealed partial class DriveBackupService
     private static string? ResolveRestoredReference(string stage, string originalPath, string category, bool allowLegacyFallback, IReadOnlyList<string> downloadedLegacyPaths)
     {
         var path = originalPath.Replace('\\', '/');
-        var anchor = path.LastIndexOf("/" + category + "/", StringComparison.OrdinalIgnoreCase);
+        // A reference below the media root is complete, even when one of its folders repeats the category name.
+        var anchor = path.StartsWith(category + "/", StringComparison.OrdinalIgnoreCase) ? -1 : path.LastIndexOf("/" + category + "/", StringComparison.OrdinalIgnoreCase);
         var relative = anchor >= 0 ? path[(anchor + 1)..] : path;
         string? resolved = null;
         try
@@ -480,9 +405,10 @@ public sealed partial class DriveBackupService
 
     private LocalPhoto[] SelectUploadPhotos(DriveSelection selection)
     {
-        var available = ListLocalPhotos();
-        var chosen = available.Where(x => CategorySelected(x.Folder, selection) && (selection.SelectedPhotoIds is null || selection.SelectedPhotoIds.Contains(x.Path, StringComparer.OrdinalIgnoreCase))).ToArray();
-        if (selection.SelectedPhotoIds is not null && selection.SelectedPhotoIds.Any(x => !chosen.Any(y => string.Equals(x, y.Path, StringComparison.OrdinalIgnoreCase))))
+        var selected = selection.SelectedPhotoIds?.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (selected is { Count: 0 } || (selected is null && !selection.IncludeProfilePhotos && !selection.IncludeGalleryPhotos)) return [];
+        var chosen = ListLocalPhotos().Where(x => CategorySelected(x.Folder, selection) && (selected is null || selected.Contains(x.Path))).ToArray();
+        if (selected is not null && !selected.SetEquals(chosen.Select(x => x.Path)))
         {
             throw new InvalidDataException("Valittu kuva ei kuulu sallittuun paikalliseen kuvakansioon tai valittuun luokkaan.");
         }
@@ -505,9 +431,9 @@ public sealed partial class DriveBackupService
         }
     }
 
-    private static void ValidateRestoreSelection(List<(CloudPhoto Photo, string Relative, DriveManifestEntry? Entry)> chosen, DriveSelection selection)
+    private static void ValidateRestoreSelection(List<(CloudPhoto Photo, string Relative, DriveManifestEntry? Entry)> chosen, HashSet<string>? selected)
     {
-        if (selection.SelectedPhotoIds is not null && selection.SelectedPhotoIds.Any(x => chosen.All(y => y.Photo.Id != x)))
+        if (selected is not null && !selected.SetEquals(chosen.Select(y => y.Photo.Id)))
         {
             throw new InvalidDataException("Valittu pilvikuva ei kuulu varmuuskopioon tai sallittuun kuvaluokkaan.");
         }
@@ -532,5 +458,4 @@ public sealed partial class DriveBackupService
         }
     }
 
-    private static bool RestorePhotoSelected(bool needPhotos, string category, DriveSelection selection, string id) => needPhotos && CategorySelected(category, selection) && (selection.SelectedPhotoIds is null || selection.SelectedPhotoIds.Contains(id));
 }

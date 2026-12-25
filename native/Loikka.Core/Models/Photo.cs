@@ -1,6 +1,3 @@
-using System.Text.Json;
-using System.Text.Json.Serialization;
-
 namespace Loikka.Core.Models;
 
 public sealed record Photo
@@ -16,7 +13,4 @@ public sealed record Photo
     public long SizeBytes { get; set; }
     public string? EventName { get; set; }
     public string CreatedAt { get; set; } = "";
-
-    [JsonExtensionData]
-    public Dictionary<string, JsonElement>? AdditionalData { get; set; }
 }

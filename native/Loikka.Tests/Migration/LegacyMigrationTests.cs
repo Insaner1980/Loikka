@@ -1,8 +1,6 @@
-using Loikka.Core.Models;
-using Loikka.Infrastructure.Database;
+﻿using Loikka.Infrastructure.Database;
 using Loikka.Infrastructure.Migration;
 using Microsoft.Data.Sqlite;
-using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace Loikka.Tests.Migration;
@@ -15,7 +13,7 @@ public sealed class LegacyMigrationTests
     [TestInitialize]
     public async Task Setup()
     {
-        root = Path.Combine(Path.GetTempPath(), "Loikka-migration-test-" + Guid.NewGuid());
+        root = TestData.NewRoot();
         source = Path.Combine(root, "source");
         destination = Path.Combine(root, "native");
         db = new(source);
@@ -23,26 +21,10 @@ public sealed class LegacyMigrationTests
     }
 
     [TestCleanup]
-    public void Cleanup()
-    {
-        if (Directory.Exists(root))
-        {
-            Directory.Delete(root, true);
-        }
-    }
+    public void Cleanup() => TestData.Delete(root);
 
-    // Only literal fixture SQL reaches this helper, using the isolated synthetic source database.
-    // nosemgrep: csharp.lang.security.sqli.csharp-sqli.csharp-sqli
-    private async Task SqlAsync(string sql)
-    {
-        await using var c = new SqliteConnection($"Data Source={db.DatabasePath};Pooling=False");
-        await c.OpenAsync(TestContext.CancellationToken);
-        await using var cmd = c.CreateCommand();
-        cmd.CommandText = sql;
-        await cmd.ExecuteNonQueryAsync(TestContext.CancellationToken);
-    }
+    private Task SqlAsync(string sql) => TestData.SqlAsync(db.DatabasePath, sql, TestContext.CancellationToken);
 
-    private static string Hash(string file) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file)));
     private async Task AddMediaAsync()
     {
         var relative = Path.Combine("photos", "athletes", "1", "ä original.png");
@@ -54,13 +36,31 @@ public sealed class LegacyMigrationTests
     }
 
     [TestMethod]
+    public async Task RemappingSuspendsOnlyAthleteTriggersAndRestoresThem()
+    {
+        await AddMediaAsync();
+        await SqlAsync("""
+            CREATE TRIGGER "guard""portrait" BEFORE UPDATE OF photo_path ON athletes BEGIN SELECT RAISE(ABORT,'portrait guard'); END;
+            CREATE TRIGGER guard_photo BEFORE UPDATE OF file_path ON photos BEGIN SELECT RAISE(ABORT,'photo guard'); END;
+            """);
+        var blocked = await Assert.ThrowsAsync<SqliteException>(() => LegacyMigrationService.MigrateAsync(source, Path.Combine(root, "blocked")));
+        Assert.Contains("photo guard", blocked.Message);
+        await SqlAsync("DROP TRIGGER guard_photo");
+        await LegacyMigrationService.MigrateAsync(source, destination);
+        var target = new LocalDatabase(destination);
+        var restored = await Assert.ThrowsAsync<SqliteException>(() =>
+            TestData.SqlAsync(target.DatabasePath, "UPDATE athletes SET photo_path=photo_path", TestContext.CancellationToken));
+        Assert.Contains("portrait guard", restored.Message);
+    }
+
+    [TestMethod]
     public async Task CopiesFullSchemaUnknownRowsMediaAndSequenceWithoutChangingSource()
     {
         await AddMediaAsync();
         await SqlAsync("CREATE TABLE dormant_custom(id INTEGER PRIMARY KEY AUTOINCREMENT,payload BLOB); INSERT INTO dormant_custom(id,payload) VALUES(99,X'0102'); INSERT INTO notes(content,pinned) VALUES('fixture note',1)");
-        var before = Hash(db.DatabasePath);
+        var before = TestData.Hash(db.DatabasePath);
         var report = await LegacyMigrationService.MigrateAsync(source, destination);
-        Assert.AreEqual(before, Hash(db.DatabasePath));
+        Assert.AreEqual(before, TestData.Hash(db.DatabasePath));
         Assert.AreEqual(1L, report.TableCounts["dormant_custom"]);
         Assert.AreEqual(1L, report.TableCounts["notes"]);
         Assert.IsTrue(File.Exists(Path.Combine(destination, "migration-snapshot", "loikka.db")));
@@ -80,13 +80,7 @@ public sealed class LegacyMigrationTests
         var notes = await File.ReadAllTextAsync(Path.Combine(fixtures, "notes.sql"), TestContext.CancellationToken);
         var independent = Path.Combine(root, "source-derived");
         Directory.CreateDirectory(independent);
-        await using (var c = new SqliteConnection($"Data Source={Path.Combine(independent, "loikka.db")};Pooling=False"))
-        {
-            await c.OpenAsync(TestContext.CancellationToken);
-            await using var cmd = c.CreateCommand();
-            cmd.CommandText = schema + ";" + seed + ";" + notes + ";ALTER TABLE results ADD COLUMN sub_results TEXT;ALTER TABLE results ADD COLUMN combined_event_id INTEGER REFERENCES results(id) ON DELETE CASCADE;CREATE TABLE _migrations(version INTEGER PRIMARY KEY,description TEXT NOT NULL,applied_at TEXT NOT NULL DEFAULT(datetime('now')));INSERT INTO _migrations(version,description) VALUES(20,'synthetic_source_consolidated_v20');INSERT INTO notes(content,pinned)VALUES('source fixture',1);";
-            await cmd.ExecuteNonQueryAsync(TestContext.CancellationToken);
-        }
+        await TestData.SqlAsync(Path.Combine(independent, "loikka.db"), schema + ";" + seed + ";" + notes + ";ALTER TABLE results ADD COLUMN sub_results TEXT;ALTER TABLE results ADD COLUMN combined_event_id INTEGER REFERENCES results(id) ON DELETE CASCADE;CREATE TABLE _migrations(version INTEGER PRIMARY KEY,description TEXT NOT NULL,applied_at TEXT NOT NULL DEFAULT(datetime('now')));INSERT INTO _migrations(version,description) VALUES(20,'synthetic_source_consolidated_v20');INSERT INTO notes(content,pinned)VALUES('source fixture',1);", TestContext.CancellationToken);
 
         var report = await LegacyMigrationService.MigrateAsync(independent, destination);
         Assert.AreEqual(54L, report.TableCounts["disciplines"]);
@@ -97,9 +91,9 @@ public sealed class LegacyMigrationTests
     public async Task FutureVersionRejectsWithoutDestinationOrSourceChanges()
     {
         await SqlAsync("INSERT INTO _migrations(version,description) VALUES(21,'future fixture')");
-        var before = Hash(db.DatabasePath);
+        var before = TestData.Hash(db.DatabasePath);
         await Assert.ThrowsExactlyAsync<InvalidDataException>(() => LegacyMigrationService.MigrateAsync(source, destination));
-        Assert.AreEqual(before, Hash(db.DatabasePath));
+        Assert.AreEqual(before, TestData.Hash(db.DatabasePath));
         Assert.IsFalse(Directory.Exists(destination));
         Assert.IsFalse(Directory.Exists(destination + ".migration-stage"));
     }

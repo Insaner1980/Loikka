@@ -1,76 +1,66 @@
 using Loikka.Core.Models;
 using Loikka.Core.Rules;
-using Loikka.Core.Formatting;
 using Loikka_App.Services;
 using Loikka_App.Controls;
 using Microsoft.UI.Xaml.Controls;
 
 namespace Loikka_App.Pages;
 
+internal sealed record GoalRow(long Id, string Person, string Event, string Target, string Subtitle, Goal Source, double Progress)
+    : DisplayRow(Id, Ui.Join(Person, Event, Target), Subtitle, Source);
+
 public sealed partial class GoalsPage : NativePage
 {
-    private const string ActiveKey = "active";
-    private const string AchievedKey = "achieved";
-    private ListView? active, achieved;
+    internal const string ActiveKey = "active";
+    internal const string AchievedKey = "achieved";
+    private const string AbandonedKey = "abandoned";
     public GoalsPage(AppSession session) : base(session, "Goals", "Tavoitteet")
     {
         Command("Lisää tavoite", Symbol.Add, Add, "AddGoal");
-        Command("Poista valitut", Symbol.Delete, () => _ = Act(async () =>
-        {
-            var ids = (active?.SelectedItems.OfType<DisplayRow>() ?? []).Concat(achieved?.SelectedItems.OfType<DisplayRow>() ?? []).Select(r => r.Id).Distinct().ToList();
-            if (ids.Count > 0 && await Session.Confirm("Poista tavoitteet?", $"Poistetaan {ids.Count} valittua tavoitetta."))
-            {
-                foreach (long id in ids)
-                {
-                    await Session.Run(db => db.DeleteGoalAsync(id));
-                }
-
-                await Refresh();
-            }
-        }));
-        Command("Peruuta valinta", Symbol.Cancel, () =>
-        {
-            active?.SelectedItems.Clear();
-            achieved?.SelectedItems.Clear();
-        });
+        DeleteCommands("Poista tavoitteet?", count => $"Poistetaan {count} valittua tavoitetta.",
+            (db, ids) => db.DeleteGoalsAsync(ids));
     }
 
-    public override void Add() => _ = Act(async () =>
+    private void Add() => Open(() => GoalEditor.Show(Session));
+    protected override async Task Load(int request)
     {
-        await GoalEditor.Show(Session);
-        await Refresh();
-    });
-    protected override async Task Load()
-    {
-        var goals = await Session.Run(db => db.GetGoalsAsync());
-        var results = await Session.Run(db => db.GetResultsAsync());
-        var athletes = await Session.Run(db => db.GetAthletesAsync());
-        var disciplines = await Session.Run(db => db.GetDisciplinesAsync());
-        if (!Active)
+        var (goals, results, athletes, disciplines) = await Session.Run(async db => (
+            await db.GetGoalsAsync(),
+            await db.GetResultsAsync(),
+            await db.GetAthletesAsync(),
+            await db.GetDisciplinesAsync()));
+        if (!IsCurrent(request))
         {
             return;
         }
 
         Body.Children.Clear();
-        var filter = Ui.Select(Body, "Urheilija", new[] { new Choice("", "Kaikki urheilijat") }.Concat(athletes.Select(a => new Choice(a.Id.ToString(), $"{a.FirstName} {a.LastName}"))), "", "GoalAthleteFilter");
-        var status = Ui.Select(Body, "Tila", new[] { new Choice(ActiveKey, "Aktiiviset"), new Choice(AchievedKey, "Saavutetut"), new Choice("all", "Kaikki") }, "all", "GoalStatusFilter");
+        var filter = Ui.Select("Urheilija", Ui.Choices(athletes, "Kaikki urheilijat"), "", "GoalAthleteFilter");
+        var status = Ui.Select("Tila", new[] { new Choice(ActiveKey, "Aktiiviset"), new Choice(AchievedKey, "Saavutetut"), new Choice("all", "Kaikki") }, "all", "GoalStatusFilter");
+        var filters = Ui.Columns((filter, 1), (status, 1));
+        filters.MaxWidth = 680;
+        filter.MinWidth = status.MinWidth = 200;
+        filters.HorizontalAlignment = Microsoft.UI.Xaml.HorizontalAlignment.Left;
+        Body.Children.Add(filters);
         var host = new StackPanel
         {
-            Spacing = 16
+            Spacing = 8
         };
         Body.Children.Add(host);
+        var rows = Rows(goals, athletes, results, disciplines).ToList();
         void Draw()
         {
-            var filtered = goals.Where(g => Ui.Id(filter) == 0 || g.AthleteId == Ui.Id(filter)).ToList();
+            var athleteId = Ui.Id(filter);
+            var filtered = rows.Where(r => athleteId == 0 || r.Source.AthleteId == athleteId).ToLookup(r => r.Source.Status);
             host.Children.Clear();
-            active = achieved = null;
+            ListView? active = null, achieved = null, abandoned = null;
             if (Ui.Key(status) != AchievedKey)
             {
-                host.Children.Add(Ui.Text("Aktiiviset tavoitteet", 20));
-                active = Ui.List(Rows(filtered.Where(g => g.Status == ActiveKey), athletes, results, disciplines), "GoalRow");
-                if (!filtered.Any(g => g.Status == ActiveKey))
+                host.Children.Add(Ui.Section("Aktiiviset tavoitteet"));
+                active = Ui.List(filtered[ActiveKey], "GoalRow");
+                if (active.Items.Count == 0)
                 {
-                    host.Children.Add(Ui.Text("Ei aktiivisia tavoitteita."));
+                    host.Children.Add(Ui.Secondary("Ei aktiivisia tavoitteita."));
                 }
 
                 host.Children.Add(active);
@@ -78,9 +68,19 @@ public sealed partial class GoalsPage : NativePage
 
             if (Ui.Key(status) != ActiveKey)
             {
-                achieved = Ui.List(Rows(filtered.Where(g => g.Status == AchievedKey), athletes, results, disciplines), "AchievedGoal");
-                AddAchievedGoals(host, achieved, filtered, Ui.Key(status));
+                achieved = Ui.List(filtered[AchievedKey], "AchievedGoal");
+                AddAchievedGoals(host, achieved, Ui.Key(status));
             }
+
+            if (Ui.Key(status) == "all")
+            {
+                abandoned = Ui.List(filtered[AbandonedKey], "AbandonedGoal");
+                if (abandoned.Items.Count > 0)
+                {
+                    host.Children.Add(Ui.Expander($"Hylätyt tavoitteet ({abandoned.Items.Count})", abandoned));
+                }
+            }
+            SelectionCommands(active, achieved, abandoned);
         }
 
         filter.SelectionChanged += (_, _) => Draw();
@@ -88,35 +88,42 @@ public sealed partial class GoalsPage : NativePage
         Draw();
     }
 
-    internal static IEnumerable<DisplayRow> Rows(IEnumerable<Goal> goals, IReadOnlyList<Athlete> athletes, IReadOnlyList<Result> results, IReadOnlyList<Discipline> disciplines)
+    internal static IEnumerable<GoalRow> Rows(IEnumerable<Goal> goals, IReadOnlyList<Athlete> athletes, IReadOnlyList<Result> results, IReadOnlyList<Discipline> disciplines)
     {
-        var rows = new List<(double Progress, DisplayRow Row)>();
-        foreach (var g in goals)
-        {
-            var a = athletes.FirstOrDefault(a => a.Id == g.AthleteId);
-            var d = disciplines.FirstOrDefault(d => d.Id == g.DisciplineId);
-            if (d is null)
-            {
-                continue;
-            }
-
-            var eligible = results.Where(r => r.AthleteId == g.AthleteId && r.DisciplineId == g.DisciplineId && RecordRules.IsValid(r)).ToList();
-            double? best = null;
-            if (eligible.Count > 0) best = d.LowerIsBetter ? eligible.Min(r => r.Value) : eligible.Max(r => r.Value);
-            double progress = GoalRules.Progress(g, best);
-            double? remaining = GoalRules.Remaining(g, best);
-            var row = new DisplayRow(g.Id, $"{a?.FirstName} {a?.LastName} · {d.Name}: {ResultFormatter.Value(g.TargetValue, d)}", $"{(g.Status == AchievedKey ? "Saavutettu " + Ui.Date(g.AchievedAt) : progress.ToString("0", Ui.Finnish) + " %")} · Tavoitepäivä {Ui.Date(g.TargetDate)}\nParas {(best.HasValue ? ResultFormatter.Value(best.Value, d) : "Ei tuloksia")} · Jäljellä {(remaining.HasValue ? ResultFormatter.Value(remaining.Value, d) : "–")}", g);
-            rows.Add((progress, row));
-        }
-
-        return rows.OrderByDescending(r => r.Progress).Select(r => r.Row);
+        var people = athletes.ToDictionary(a => a.Id);
+        var events = disciplines.ToDictionary(d => d.Id);
+        var best = results.Where(RecordRules.IsValid).GroupBy(r => (r.AthleteId, r.DisciplineId))
+            .Where(g => events.ContainsKey(g.Key.DisciplineId))
+            .ToDictionary(g => g.Key, g => (double?)StatisticsRules.Best(g, events[g.Key.DisciplineId].LowerIsBetter));
+        return goals.Where(g => events.ContainsKey(g.DisciplineId))
+            .Select(g => Row(g, people.GetValueOrDefault(g.AthleteId), events[g.DisciplineId], best.GetValueOrDefault((g.AthleteId, g.DisciplineId))))
+            .OrderByDescending(r => r.Progress);
     }
-    private static void AddAchievedGoals(StackPanel host, ListView achieved, List<Goal> filtered, string status)
+
+    private static GoalRow Row(Goal g, Athlete? a, Discipline d, double? best)
+    {
+        double progress = GoalRules.Progress(g, best);
+        double? remaining = GoalRules.Remaining(g, best);
+        var deadline = string.IsNullOrWhiteSpace(g.TargetDate) ? null : "Tavoitepäivä " + Ui.Date(g.TargetDate);
+        var state = g.Status switch
+        {
+            AchievedKey => "Saavutettu " + Ui.Date(g.AchievedAt),
+            AbandonedKey => "Hylätty",
+            _ => progress.ToString("0", Ui.Finnish) + " %"
+        };
+        var current = best.HasValue ? "Paras " + Ui.Value(best.Value, d) : "Ei tuloksia";
+        return new GoalRow(g.Id, Ui.Name(a), d.Name, Ui.Value(g.TargetValue, d),
+            Ui.Join(state, current,
+                remaining.HasValue && g.Status == ActiveKey ? "Jäljellä " + Ui.Value(remaining.Value, d) : null,
+                deadline), g, progress);
+    }
+
+    private static void AddAchievedGoals(StackPanel host, ListView achieved, string status)
     {
         if (status == AchievedKey)
         {
-            host.Children.Add(Ui.Text("Saavutetut tavoitteet", 20));
-            if (!filtered.Any(g => g.Status == AchievedKey))
+            host.Children.Add(Ui.Section("Saavutetut tavoitteet"));
+            if (achieved.Items.Count == 0)
             {
                 host.Children.Add(Ui.Text("Ei saavutettuja tavoitteita."));
             }
@@ -125,7 +132,7 @@ public sealed partial class GoalsPage : NativePage
         }
         else
         {
-            host.Children.Add(new Expander { Header = $"Saavutetut tavoitteet ({filtered.Count(g => g.Status == AchievedKey)})", Content = achieved, HorizontalContentAlignment = Microsoft.UI.Xaml.HorizontalAlignment.Stretch });
+            host.Children.Add(Ui.Expander($"Saavutetut tavoitteet ({achieved.Items.Count})", achieved));
         }
     }
 
@@ -133,25 +140,26 @@ public sealed partial class GoalsPage : NativePage
 
 internal static class GoalEditor
 {
-    private const string ActiveKey = "active";
-    public static async Task Show(AppSession session, long? athleteId = null)
+    public static async Task<bool> Show(AppSession session, long? athleteId = null)
     {
-        var athletes = await session.Run(db => db.GetAthletesAsync());
-        var disciplines = await session.Run(db => db.GetDisciplinesAsync());
+        var (athletes, disciplines) = await session.Run(async db => (
+            await db.GetAthletesAsync(),
+            await db.GetDisciplinesAsync()));
         if (athletes.Count == 0)
         {
             throw new InvalidDataException("Lisää ensin urheilija.");
         }
 
         var form = Ui.Form();
-        var athlete = Ui.Select(form, "Urheilija *", athletes.Select(a => new Choice(a.Id.ToString(), $"{a.FirstName} {a.LastName}")), athleteId?.ToString(), "GoalAthlete");
-        var discipline = Ui.Select(form, "Laji *", disciplines.Select(d => new Choice(d.Id.ToString(), d.Name)), null, "GoalDiscipline");
+        var athlete = Ui.Select(form, "Urheilija *", Ui.Choices(athletes), athleteId?.ToString(), "GoalAthlete");
+        var discipline = Ui.Select(form, "Laji *", Ui.Choices(disciplines), null, "GoalDiscipline");
         var input = new ResultInput(disciplines.First(d => d.Id == Ui.Id(discipline)));
         form.Children.Add(input);
         discipline.SelectionChanged += (_, _) => input.Configure(disciplines.First(d => d.Id == Ui.Id(discipline)));
         var deadline = Ui.DateInput(form, "Tavoitepäivä (valinnainen)", null, "GoalDeadline");
         form.Children.Add(Ui.Button("Tyhjennä tavoitepäivä", () => deadline.Date = null));
-        await session.Edit("Lisää tavoite", form, async () =>
+        Goal? savedGoal = null;
+        var saved = await session.Edit("Lisää tavoite", form, async () =>
         {
             double value = input.Value ?? 0;
             if (value <= 0)
@@ -165,9 +173,14 @@ internal static class GoalEditor
                 DisciplineId = Ui.Id(discipline),
                 TargetValue = value,
                 TargetDate = Ui.Optional(Ui.Iso(deadline, false)),
-                Status = ActiveKey
+                Status = GoalsPage.ActiveKey
             };
-            await session.Run(db => db.SaveGoalAsync(goal));
+            savedGoal = await session.Run(db => db.SaveGoalAsync(goal));
         });
+        if (savedGoal?.Status == GoalsPage.AchievedKey)
+        {
+            await session.Celebrations.ShowNew();
+        }
+        return saved;
     }
 }

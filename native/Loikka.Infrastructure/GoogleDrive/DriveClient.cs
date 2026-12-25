@@ -1,8 +1,8 @@
+using Loikka.Core.Models;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace Loikka.Infrastructure.GoogleDrive;
 
@@ -19,10 +19,6 @@ public sealed class DriveClient
 
     private const string Api = "https://www.googleapis.com/drive/v3/files";
     private const string FolderMime = "application/vnd.google-apps.folder";
-    private static readonly JsonSerializerOptions Json = new()
-    {
-        PropertyNameCaseInsensitive = true
-    };
     internal sealed record DriveFile(string Id, string Name, string? MimeType, string? CreatedTime, string? Size);
     private sealed record FilePage(List<DriveFile> Files, string? NextPageToken);
     private static string Q(string value) => value.Replace("\\", "\\\\").Replace("'", "\\'");
@@ -32,7 +28,7 @@ public sealed class DriveClient
         var access = await oauth.GetAccessTokenAsync(token: token);
         var refreshed = false;
         int attempt = 0;
-        while (attempt < 3)
+        while (true)
         {
             token.ThrowIfCancellationRequested();
             using var request = create();
@@ -83,7 +79,6 @@ public sealed class DriveClient
                 _ => "Google Drive -siirto epäonnistui."
             });
         }
-        throw new DriveException("network", "Google Drive -siirto epäonnistui.");
     }
 
     private async Task<List<DriveFile>> ListAsync(string query, CancellationToken token)
@@ -100,7 +95,7 @@ public sealed class DriveClient
             }
 
             using var response = await SendAsync(() => new(HttpMethod.Get, url), true, token);
-            var result = await response.Content.ReadFromJsonAsync<FilePage>(Json, token) ?? throw new InvalidDataException("Google Driven tiedostoluettelo on virheellinen.");
+            var result = await response.Content.ReadFromJsonAsync<FilePage>(LegacyJson.Options, token) ?? throw new InvalidDataException("Google Driven tiedostoluettelo on virheellinen.");
             files.AddRange(result.Files ?? []);
             page = result.NextPageToken;
             if (page is not null && !pages.Add(page))
@@ -158,7 +153,7 @@ public sealed class DriveClient
 
         // A failed create is not blindly retried: the server may have committed it.
         using var response = await SendAsync(() => new(HttpMethod.Post, Api) { Content = JsonContent.Create(metadata) }, false, token);
-        return (await response.Content.ReadFromJsonAsync<DriveFile>(Json, token))?.Id ?? throw new InvalidDataException("Google ei palauttanut kansiotunnistetta.");
+        return (await response.Content.ReadFromJsonAsync<DriveFile>(LegacyJson.Options, token))?.Id ?? throw new InvalidDataException("Google ei palauttanut kansiotunnistetta.");
     }
 
     public async Task<IReadOnlyList<DriveBackup>> ListBackupsAsync(CancellationToken token = default)
@@ -170,8 +165,11 @@ public sealed class DriveClient
         }
 
         var files = await ListAsync($"'{Q(root)}' in parents and name contains 'loikka_backup_' and trashed=false", token);
-        return files.Where(x => x.MimeType != FolderMime && x.Name.StartsWith("loikka_backup_", StringComparison.Ordinal) && x.Name.EndsWith(".db", StringComparison.OrdinalIgnoreCase)).OrderByDescending(x => x.CreatedTime, StringComparer.Ordinal).ThenByDescending(x => x.Name, StringComparer.Ordinal).Select(x => new DriveBackup(x.Id, x.Name, x.CreatedTime, long.TryParse(x.Size, out var size) ? size : null)).ToArray();
+        return Backups(files);
     }
+
+    internal static IReadOnlyList<DriveBackup> Backups(IEnumerable<DriveFile> files) =>
+        files.Where(x => x.MimeType != FolderMime && x.Name.StartsWith("loikka_backup_", StringComparison.Ordinal) && x.Name.EndsWith(".db", StringComparison.OrdinalIgnoreCase)).OrderByDescending(x => x.CreatedTime, StringComparer.Ordinal).ThenByDescending(x => x.Name, StringComparer.Ordinal).Select(x => new DriveBackup(x.Id, x.Name, x.CreatedTime, long.TryParse(x.Size, out var size) ? size : null)).ToArray();
 
     public async Task<IReadOnlyList<CloudPhoto>> ListPhotosAsync(CancellationToken token = default)
     {
@@ -181,24 +179,42 @@ public sealed class DriveClient
             return [];
         }
 
+        return await ListPhotosAsync(await ChildrenAsync(root, token), null, null, token);
+    }
+
+    internal async Task<IReadOnlyList<CloudPhoto>> ListPhotosAsync(IReadOnlyList<DriveFile> rootFiles,
+        string? selectedId, DriveManifest? selected, CancellationToken token)
+    {
         var result = new List<CloudPhoto>();
         var visited = new HashSet<string>(StringComparer.Ordinal);
-        var rootFiles = await ChildrenAsync(root, token);
         foreach (var folder in rootFiles.Where(x => x.MimeType == FolderMime && x.Name is "photos" or "profile_photos"))
         {
             await WalkAsync(folder.Id, folder.Name, folder.Name, visited, result, token);
         }
 
-        var mapped = new Dictionary<string, DriveManifestEntry>(StringComparer.Ordinal);
-        foreach (var file in rootFiles.Where(x => x.Name.StartsWith("loikka_", StringComparison.Ordinal) && x.Name.EndsWith(".manifest.json", StringComparison.Ordinal)))
+        Dictionary<string, CloudPhoto> byId;
+        try
         {
-            var manifest = JsonSerializer.Deserialize<DriveManifest>(await DownloadAsync(file.Id, token), Json) ?? throw new InvalidDataException("Kuvamanifesti on tyhjä.");
+            byId = result.ToDictionary(photo => photo.Id, StringComparer.Ordinal);
+        }
+        catch (ArgumentException error)
+        {
+            throw new InvalidDataException("Sama pilvikuva esiintyy useassa kansiossa.", error);
+        }
+
+        var mapped = new Dictionary<string, DriveManifestEntry>(StringComparer.Ordinal);
+        var manifestIds = rootFiles.Where(x => x.Name.StartsWith("loikka_", StringComparison.Ordinal) && x.Name.EndsWith(".manifest.json", StringComparison.Ordinal))
+            .Select(file => file.Id);
+        foreach (var id in manifestIds)
+        {
+            var manifest = selected != null && id == selectedId ? selected :
+                JsonSerializer.Deserialize<DriveManifest>(await DownloadAsync(id, token), LegacyJson.Options) ?? throw new InvalidDataException("Kuvamanifesti on tyhjä.");
             if (manifest.Format != "loikka-native-drive" || manifest.Version != 1 || manifest.Media is null)
             {
                 throw new InvalidDataException("Kuvamanifestin versiota ei tueta.");
             }
 
-            MapManifestPhotos(manifest, result, mapped);
+            MapManifestPhotos(manifest, byId, mapped);
         }
 
         for (var i = 0; i < result.Count; i++)
@@ -234,7 +250,7 @@ public sealed class DriveClient
             }
             else
             {
-                output.Add(new(item.Id, item.Name, category, path, long.TryParse(item.Size, out var size) ? size : null, item.CreatedTime));
+                output.Add(new(item.Id, category, path, long.TryParse(item.Size, out var size) ? size : null, item.CreatedTime));
             }
         }
     }
@@ -280,7 +296,7 @@ public sealed class DriveClient
                 Content = body
             };
         }, false, token);
-        return (await created.Content.ReadFromJsonAsync<DriveFile>(Json, token))?.Id ?? throw new InvalidDataException("Google ei palauttanut tiedostotunnistetta.");
+        return (await created.Content.ReadFromJsonAsync<DriveFile>(LegacyJson.Options, token))?.Id ?? throw new InvalidDataException("Google ei palauttanut tiedostotunnistetta.");
     }
 
     private static async Task<string> ErrorKindAsync(HttpResponseMessage response, CancellationToken token)
@@ -311,13 +327,12 @@ public sealed class DriveClient
         return kind;
     }
 
-    private static void MapManifestPhotos(DriveManifest manifest, List<CloudPhoto> result, Dictionary<string, DriveManifestEntry> mapped)
+    private static void MapManifestPhotos(DriveManifest manifest, Dictionary<string, CloudPhoto> byId, Dictionary<string, DriveManifestEntry> mapped)
     {
         foreach (var entry in manifest.Media)
         {
             DrivePaths.Resolve(Path.GetTempPath(), entry.RelativePath);
-            var photo = result.SingleOrDefault(x => x.Id == entry.Id);
-            if (photo is null)
+            if (!byId.TryGetValue(entry.Id, out var photo))
             {
                 continue; // The owning restore reports missing manifest media.
             }

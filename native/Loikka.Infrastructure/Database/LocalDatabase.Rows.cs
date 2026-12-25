@@ -1,4 +1,5 @@
 using Loikka.Core.Models;
+using Loikka.Core.Data;
 using Microsoft.Data.Sqlite;
 using System.Text.Json;
 
@@ -17,6 +18,8 @@ public sealed partial class LocalDatabase
     private const string StatusKey = "status";
     private const string FilterParameter = "$filter";
     private const string CompetitionIdKey = "competition_id";
+    private static string Timestamp(string? stored) => string.IsNullOrEmpty(stored)
+        ? DateTime.UtcNow.ToString(TimestampFormat, System.Globalization.CultureInfo.InvariantCulture) : stored;
     private static Athlete ReadAthlete(SqliteDataReader r) => new()
     {
         Id = r.GetInt64(r.GetOrdinal("id")),
@@ -30,23 +33,29 @@ public sealed partial class LocalDatabase
         UpdatedAt = r.GetString(r.GetOrdinal("updated_at")),
     };
     public Task<List<Athlete>> GetAthletesAsync() => QueryAsync("SELECT * FROM athletes ORDER BY id", ReadAthlete);
+    public async Task<Athlete?> GetAthleteAsync(long id) =>
+        (await QueryAsync("SELECT * FROM athletes WHERE id=$id", ReadAthlete, ("$id", id))).SingleOrDefault();
     private static async Task<Athlete> WriteAthleteAsync(SqliteConnection c, SqliteTransaction tx, Athlete value)
     {
-        if (string.IsNullOrEmpty(value.CreatedAt))
-        {
-            value.CreatedAt = DateTime.UtcNow.ToString(TimestampFormat, System.Globalization.CultureInfo.InvariantCulture);
-        }
-
-        if (string.IsNullOrEmpty(value.UpdatedAt))
-        {
-            value.UpdatedAt = DateTime.UtcNow.ToString(TimestampFormat, System.Globalization.CultureInfo.InvariantCulture);
-        }
-
+        value.CreatedAt = Timestamp(value.CreatedAt);
+        value.UpdatedAt = Timestamp(value.UpdatedAt);
         value.Id = await UpsertAsync(c, tx, "athletes", value.Id, ["first_name", "last_name", "birth_year", "gender", "club_name", "photo_path", CreatedAtKey, "updated_at"], [value.FirstName, value.LastName, value.BirthYear, value.Gender, value.ClubName, value.PhotoPath, value.CreatedAt, value.UpdatedAt]);
         return value;
     }
 
-    public Task<Athlete> SaveAthleteAsync(Athlete value) => TransactionAsync((c, tx) => WriteAthleteAsync(c, tx, value));
+    public Task<Athlete> SaveAthleteAsync(Athlete value) => TransactionAsync(async (c, tx) =>
+    {
+        var original = (await ReadAsync(c, tx, "SELECT * FROM athletes WHERE id=$id", ReadAthlete, ("$id", value.Id))).SingleOrDefault();
+        await WriteAthleteAsync(c, tx, value);
+        if (original is not null && original.BirthYear != value.BirthYear)
+        {
+            var results = await ReadAsync(c, tx, "SELECT * FROM results WHERE athlete_id=$id ORDER BY id", ReadResult, ("$id", value.Id));
+            var disciplines = await ReadAsync(c, tx, "SELECT * FROM disciplines", ReadDiscipline);
+            await RecalculateRecordsAsync(c, tx, results, [value], disciplines);
+        }
+
+        return value;
+    });
     private static Discipline ReadDiscipline(SqliteDataReader r) => new()
     {
         Id = r.GetInt64(r.GetOrdinal("id")),
@@ -55,9 +64,28 @@ public sealed partial class LocalDatabase
         Category = r.GetString(r.GetOrdinal("category")),
         Unit = r.GetString(r.GetOrdinal("unit")),
         LowerIsBetter = r.GetBoolean(r.GetOrdinal("lower_is_better")),
-        IconName = r.IsDBNull(r.GetOrdinal("icon_name")) ? null : r.GetString(r.GetOrdinal("icon_name")),
     };
-    public Task<List<Discipline>> GetDisciplinesAsync() => QueryAsync("SELECT * FROM disciplines ORDER BY id", ReadDiscipline);
+    // Keep opening a legacy database read-only. Add new event rows only when first referenced.
+    public async Task<List<Discipline>> GetDisciplinesAsync()
+    {
+        var rows = await QueryAsync("SELECT * FROM disciplines ORDER BY id", ReadDiscipline);
+        foreach (var extra in DisciplineCatalog.All.Where(d => d.Id > 54 && !rows.Any(row => row.Id == d.Id || row.Name == d.Name)))
+        {
+            rows.Add(extra);
+        }
+        return rows;
+    }
+
+    private static async Task EnsureDisciplineAsync(SqliteConnection c, SqliteTransaction tx, long? id)
+    {
+        if (id is not > 54 || DisciplineCatalog.Find(id.Value) is not { } d) return;
+        await ExecuteAsync(c, tx, """
+            INSERT INTO disciplines(id,name,full_name,category,unit,lower_is_better,icon_name)
+            SELECT $id,$name,$full,$category,$unit,$lower,'timer'
+            WHERE NOT EXISTS (SELECT 1 FROM disciplines WHERE id=$id)
+            """, ("$id", d.Id), ("$name", d.Name), ("$full", d.FullName),
+            ("$category", d.Category), ("$unit", d.Unit), ("$lower", d.LowerIsBetter));
+    }
     private static Result ReadResult(SqliteDataReader r) => new()
     {
         Id = r.GetInt64(r.GetOrdinal("id")),
@@ -78,20 +106,21 @@ public sealed partial class LocalDatabase
         Wind = r.IsDBNull(r.GetOrdinal("wind")) ? null : r.GetDouble(r.GetOrdinal("wind")),
         Status = r.IsDBNull(r.GetOrdinal(StatusKey)) ? null : r.GetString(r.GetOrdinal(StatusKey)),
         EquipmentWeight = r.IsDBNull(r.GetOrdinal("equipment_weight")) ? null : r.GetDouble(r.GetOrdinal("equipment_weight")),
-        HurdleHeight = r.IsDBNull(r.GetOrdinal("hurdle_height")) ? null : r.GetInt32(r.GetOrdinal("hurdle_height")),
+        HurdleHeight = r.IsDBNull(r.GetOrdinal("hurdle_height")) ? null : r.GetDouble(r.GetOrdinal("hurdle_height")),
         HurdleSpacing = r.IsDBNull(r.GetOrdinal("hurdle_spacing")) ? null : r.GetDouble(r.GetOrdinal("hurdle_spacing")),
         SubResults = r.IsDBNull(r.GetOrdinal("sub_results")) ? null : r.GetString(r.GetOrdinal("sub_results")),
         CombinedEventId = r.IsDBNull(r.GetOrdinal("combined_event_id")) ? null : r.GetInt64(r.GetOrdinal("combined_event_id")),
         CreatedAt = r.GetString(r.GetOrdinal(CreatedAtKey)),
     };
-    public Task<List<Result>> GetResultsAsync(long? athleteId = null) => QueryAsync("SELECT * FROM results WHERE ($filter IS NULL OR athlete_id=$filter) ORDER BY id", ReadResult, (FilterParameter, athleteId));
+    public Task<List<Result>> GetResultsAsync(long? athleteId = null) => athleteId is null
+        ? QueryAsync("SELECT * FROM results ORDER BY id", ReadResult)
+        : QueryAsync("SELECT * FROM results WHERE athlete_id=$filter ORDER BY id", ReadResult, (FilterParameter, athleteId));
+    private static Task<List<Result>> ReadResultsAsync(SqliteConnection c, SqliteTransaction tx, long athleteId, long disciplineId) =>
+        ReadAsync(c, tx, "SELECT * FROM results WHERE athlete_id=$athlete AND discipline_id=$discipline", ReadResult, ("$athlete", athleteId), ("$discipline", disciplineId));
     private static async Task<Result> WriteResultAsync(SqliteConnection c, SqliteTransaction tx, Result value)
     {
-        if (string.IsNullOrEmpty(value.CreatedAt))
-        {
-            value.CreatedAt = DateTime.UtcNow.ToString(TimestampFormat, System.Globalization.CultureInfo.InvariantCulture);
-        }
-
+        await EnsureDisciplineAsync(c, tx, value.DisciplineId);
+        value.CreatedAt = Timestamp(value.CreatedAt);
         value.Id = await UpsertAsync(c, tx, "results", value.Id, [AthleteIdKey, DisciplineIdKey, "date", "value", "type", CompetitionNameKey, "competition_level", CustomLevelNameKey, LocationKey, "placement", NotesKey, "is_personal_best", "is_season_best", "is_national_record", "wind", StatusKey, "equipment_weight", "hurdle_height", "hurdle_spacing", "sub_results", "combined_event_id", CreatedAtKey], [value.AthleteId, value.DisciplineId, value.Date, value.Value, value.Type, value.CompetitionName, value.CompetitionLevel, value.CustomLevelName, value.Location, value.Placement, value.Notes, value.IsPersonalBest, value.IsSeasonBest, value.IsNationalRecord, value.Wind, value.Status, value.EquipmentWeight, value.HurdleHeight, value.HurdleSpacing, value.SubResults, value.CombinedEventId, value.CreatedAt]);
         return value;
     }
@@ -114,11 +143,7 @@ public sealed partial class LocalDatabase
     public Task<List<Competition>> GetCompetitionsAsync() => QueryAsync("SELECT * FROM competitions ORDER BY id", ReadCompetition);
     private static async Task<Competition> WriteCompetitionAsync(SqliteConnection c, SqliteTransaction tx, Competition value)
     {
-        if (string.IsNullOrEmpty(value.CreatedAt))
-        {
-            value.CreatedAt = DateTime.UtcNow.ToString(TimestampFormat, System.Globalization.CultureInfo.InvariantCulture);
-        }
-
+        value.CreatedAt = Timestamp(value.CreatedAt);
         value.Id = await UpsertAsync(c, tx, "competitions", value.Id, ["name", "date", "end_date", LocationKey, "address", "level", CustomLevelNameKey, NotesKey, "reminder_enabled", "reminder_days_before", CreatedAtKey], [value.Name, value.Date, value.EndDate, value.Location, value.Address, value.Level, value.CustomLevelName, value.Notes, value.ReminderEnabled, value.ReminderDaysBefore, value.CreatedAt]);
         return value;
     }
@@ -130,15 +155,15 @@ public sealed partial class LocalDatabase
         AthleteId = r.GetInt64(r.GetOrdinal(AthleteIdKey)),
         DisciplinesPlanned = r.IsDBNull(r.GetOrdinal("disciplines_planned")) ? null : JsonSerializer.Deserialize<List<long>>(r.GetString(r.GetOrdinal("disciplines_planned"))),
     };
-    public Task<List<CompetitionParticipant>> GetParticipantsAsync(long? competitionId = null) => QueryAsync("SELECT * FROM competition_participants WHERE ($filter IS NULL OR competition_id=$filter) ORDER BY id", ReadCompetitionParticipant, (FilterParameter, competitionId));
+    public Task<List<CompetitionParticipant>> GetParticipantsAsync(long? competitionId = null) => competitionId is null
+        ? QueryAsync("SELECT * FROM competition_participants ORDER BY id", ReadCompetitionParticipant)
+        : QueryAsync("SELECT * FROM competition_participants WHERE competition_id=$filter ORDER BY id", ReadCompetitionParticipant, (FilterParameter, competitionId));
     private static async Task<CompetitionParticipant> WriteCompetitionParticipantAsync(SqliteConnection c, SqliteTransaction tx, CompetitionParticipant value)
     {
         value.Id = await UpsertAsync(c, tx, "competition_participants", value.Id, [CompetitionIdKey, AthleteIdKey, "disciplines_planned"], [value.CompetitionId, value.AthleteId, value.DisciplinesPlanned is null ? null : JsonSerializer.Serialize(value.DisciplinesPlanned)]);
         return value;
     }
 
-    public Task<CompetitionParticipant> SaveCompetitionParticipantAsync(CompetitionParticipant value) => TransactionAsync((c, tx) => WriteCompetitionParticipantAsync(c, tx, value));
-    public Task DeleteCompetitionParticipantAsync(long id) => DeleteSimpleAsync("competition_participants", id);
     private static Goal ReadGoal(SqliteDataReader r) => new()
     {
         Id = r.GetInt64(r.GetOrdinal("id")),
@@ -150,20 +175,30 @@ public sealed partial class LocalDatabase
         AchievedAt = r.IsDBNull(r.GetOrdinal("achieved_at")) ? null : r.GetString(r.GetOrdinal("achieved_at")),
         CreatedAt = r.GetString(r.GetOrdinal(CreatedAtKey)),
     };
-    public Task<List<Goal>> GetGoalsAsync(long? athleteId = null) => QueryAsync("SELECT * FROM goals WHERE ($filter IS NULL OR athlete_id=$filter) ORDER BY id", ReadGoal, (FilterParameter, athleteId));
+    public Task<List<Goal>> GetGoalsAsync(long? athleteId = null) => athleteId is null
+        ? QueryAsync("SELECT * FROM goals ORDER BY id", ReadGoal)
+        : QueryAsync("SELECT * FROM goals WHERE athlete_id=$filter ORDER BY id", ReadGoal, (FilterParameter, athleteId));
     private static async Task<Goal> WriteGoalAsync(SqliteConnection c, SqliteTransaction tx, Goal value)
     {
-        if (string.IsNullOrEmpty(value.CreatedAt))
-        {
-            value.CreatedAt = DateTime.UtcNow.ToString(TimestampFormat, System.Globalization.CultureInfo.InvariantCulture);
-        }
-
+        await EnsureDisciplineAsync(c, tx, value.DisciplineId);
+        value.CreatedAt = Timestamp(value.CreatedAt);
         value.Id = await UpsertAsync(c, tx, "goals", value.Id, [AthleteIdKey, DisciplineIdKey, "target_value", "target_date", StatusKey, "achieved_at", CreatedAtKey], [value.AthleteId, value.DisciplineId, value.TargetValue, value.TargetDate, value.Status, value.AchievedAt, value.CreatedAt]);
         return value;
     }
 
-    public Task<Goal> SaveGoalAsync(Goal value) => TransactionAsync((c, tx) => WriteGoalAsync(c, tx, value));
-    public Task DeleteGoalAsync(long id) => DeleteSimpleAsync("goals", id);
+    public Task<Goal> SaveGoalAsync(Goal value) => TransactionAsync(async (c, tx) =>
+    {
+        await WriteGoalAsync(c, tx, value);
+        if (value.Status == "active")
+        {
+            var results = await ReadResultsAsync(c, tx, value.AthleteId, value.DisciplineId);
+            var discipline = (await ReadAsync(c, tx, "SELECT * FROM disciplines WHERE id=$id", ReadDiscipline, ("$id", value.DisciplineId))).Single();
+            await UpdateGoalAchievementAsync(c, tx, value, results, discipline);
+        }
+
+        return (await ReadAsync(c, tx, "SELECT * FROM goals WHERE id=$id", ReadGoal, ("$id", value.Id))).Single();
+    });
+    public Task DeleteGoalsAsync(IEnumerable<long> ids) => DeleteRowsAsync("goals", ids);
     private static Medal ReadMedal(SqliteDataReader r) => new()
     {
         Id = r.GetInt64(r.GetOrdinal("id")),
@@ -178,20 +213,18 @@ public sealed partial class LocalDatabase
         Date = r.GetString(r.GetOrdinal("date")),
         CreatedAt = r.GetString(r.GetOrdinal(CreatedAtKey)),
     };
-    public Task<List<Medal>> GetMedalsAsync(long? athleteId = null) => QueryAsync("SELECT * FROM medals WHERE ($filter IS NULL OR athlete_id=$filter) ORDER BY id", ReadMedal, (FilterParameter, athleteId));
+    public Task<List<Medal>> GetMedalsAsync(long? athleteId = null) => athleteId is null
+        ? QueryAsync("SELECT * FROM medals ORDER BY id", ReadMedal)
+        : QueryAsync("SELECT * FROM medals WHERE athlete_id=$filter ORDER BY id", ReadMedal, (FilterParameter, athleteId));
     private static async Task<Medal> WriteMedalAsync(SqliteConnection c, SqliteTransaction tx, Medal value)
     {
-        if (string.IsNullOrEmpty(value.CreatedAt))
-        {
-            value.CreatedAt = DateTime.UtcNow.ToString(TimestampFormat, System.Globalization.CultureInfo.InvariantCulture);
-        }
-
+        await EnsureDisciplineAsync(c, tx, value.DisciplineId);
+        value.CreatedAt = Timestamp(value.CreatedAt);
         value.Id = await UpsertAsync(c, tx, "medals", value.Id, [AthleteIdKey, "result_id", "type", CompetitionNameKey, CompetitionIdKey, LocationKey, DisciplineIdKey, "discipline_name", "date", CreatedAtKey], [value.AthleteId, value.ResultId, value.Type, value.CompetitionName, value.CompetitionId, value.Location, value.DisciplineId, value.DisciplineName, value.Date, value.CreatedAt]);
         return value;
     }
 
     public Task<Medal> SaveMedalAsync(Medal value) => TransactionAsync((c, tx) => WriteMedalAsync(c, tx, value));
-    public Task DeleteMedalAsync(long id) => DeleteSimpleAsync("medals", id);
     private static Photo ReadPhoto(SqliteDataReader r) => new()
     {
         Id = r.GetInt64(r.GetOrdinal("id")),
@@ -206,14 +239,10 @@ public sealed partial class LocalDatabase
         EventName = r.IsDBNull(r.GetOrdinal("event_name")) ? null : r.GetString(r.GetOrdinal("event_name")),
         CreatedAt = r.GetString(r.GetOrdinal(CreatedAtKey)),
     };
-    public Task<List<Photo>> GetPhotosAsync(string? entityType = null, long? entityId = null) => QueryAsync("SELECT * FROM photos WHERE ($type IS NULL OR entity_type=$type) AND ($filter IS NULL OR entity_id=$filter) ORDER BY id", ReadPhoto, ("$type", entityType), (FilterParameter, entityId));
+    public Task<List<Photo>> GetPhotosAsync() => QueryAsync("SELECT * FROM photos ORDER BY id", ReadPhoto);
     private static async Task<Photo> WritePhotoAsync(SqliteConnection c, SqliteTransaction tx, Photo value)
     {
-        if (string.IsNullOrEmpty(value.CreatedAt))
-        {
-            value.CreatedAt = DateTime.UtcNow.ToString(TimestampFormat, System.Globalization.CultureInfo.InvariantCulture);
-        }
-
+        value.CreatedAt = Timestamp(value.CreatedAt);
         value.Id = await UpsertAsync(c, tx, "photos", value.Id, ["entity_type", "entity_id", "file_path", "thumbnail_path", "original_name", "width", "height", "size_bytes", "event_name", CreatedAtKey], [value.EntityType, value.EntityId, value.FilePath, value.ThumbnailPath, value.OriginalName, value.Width, value.Height, value.SizeBytes, value.EventName, value.CreatedAt]);
         return value;
     }

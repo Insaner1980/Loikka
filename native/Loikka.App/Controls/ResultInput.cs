@@ -14,7 +14,7 @@ public sealed partial class ResultInput : UserControl
     private const string MinutesKey = "minutes";
     private const string HundredthsKey = "hundredths";
     private const string CentimetersKey = "centimeters";
-    private readonly StackPanel panel = new() { Spacing = 8 };
+    private readonly Grid panel = new() { ColumnSpacing = 10 };
     private readonly Dictionary<string, TextBox> fields = [];
     private Discipline discipline;
 
@@ -25,10 +25,13 @@ public sealed partial class ResultInput : UserControl
         Configure(discipline, value);
     }
 
+    public void FocusFirst() => fields.Values.FirstOrDefault()?.Focus(FocusState.Programmatic);
+
     public void Configure(Discipline selected, double? value = null)
     {
         discipline = selected;
         panel.Children.Clear();
+        panel.ColumnDefinitions.Clear();
         fields.Clear();
         int? integer = value.HasValue ? SegmentedInput.FromStoredValue(value.Value, selected) : null;
         if (selected.Unit == "time") ConfigureTime(selected.Id, integer);
@@ -63,6 +66,8 @@ public sealed partial class ResultInput : UserControl
         };
         AutomationProperties.SetAutomationId(box, "ResultValue_" + key);
         fields[key] = box;
+        Grid.SetColumn(box, panel.ColumnDefinitions.Count);
+        panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         panel.Children.Add(box);
         box.LostFocus += (_, _) =>
         {
@@ -86,9 +91,10 @@ public sealed partial class ResultInput : UserControl
 
     private void NormalizeText(string key, TextBox box)
     {
-        var digits = new string(box.Text.Where(char.IsDigit).ToArray());
-        if (key == "seconds") digits = SegmentedInput.SecondsText(digits, fields.ContainsKey(MinutesKey));
-        else if (key is MinutesKey or HundredthsKey or CentimetersKey) digits = digits[..Math.Min(2, digits.Length)];
+        var digits = key == "seconds"
+            ? SegmentedInput.SecondsText(box.Text, fields.ContainsKey(MinutesKey))
+            : new string(box.Text.Where(char.IsDigit).ToArray());
+        if (key is MinutesKey or HundredthsKey or CentimetersKey) digits = digits[..Math.Min(2, digits.Length)];
         if (digits == box.Text) return;
         box.Text = digits;
         box.SelectionStart = digits.Length;

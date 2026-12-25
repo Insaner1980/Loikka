@@ -1,4 +1,5 @@
-using Loikka.Infrastructure.Database;
+using Loikka.Infrastructure.Preferences;
+using Loikka_App.Pages;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Automation;
@@ -6,116 +7,101 @@ using System.Text.Json;
 
 namespace Loikka_App.Services;
 
-public sealed partial class AppSession : IDisposable
+public sealed partial class AppSession
 {
     private readonly MainWindow window;
-    private readonly SemaphoreSlim operations = new(1, 1);
     private readonly SemaphoreSlim modals = new(1, 1);
-    private readonly CancellationTokenSource lifetime = new();
-    private readonly CancellationToken lifetimeToken;
-    public LocalDatabase Database { get; }
+    private readonly NativePreferences preferences;
 
     public AppSession(MainWindow window, string root)
     {
         this.window = window;
         lifetimeToken = lifetime.Token;
         Database = new(root);
+        preferences = new(Database.RootPath);
+        Celebrations = new(this);
     }
 
     public MainWindow Window => window;
 
-    private GoalCelebrations? celebrations;
-    public GoalCelebrations Celebrations => celebrations ??= new(this);
+    public const string ThemeKey = "loikka-theme";
+
+    public GoalCelebrations Celebrations { get; }
 
     public async Task ReloadPreferences()
     {
-        celebrations = new(this);
-        await celebrations.Initialize();
+        var stored = await ReadPreferences();
+        window.ApplyTheme(ThemeOf(stored));
+        await Celebrations.Initialize(stored);
     }
 
-    public Task<Dictionary<string, JsonElement>> ReadPreferences() => Run(_ => ReadPreferencesFile());
-    private async Task<Dictionary<string, JsonElement>> ReadPreferencesFile()
+    public async Task<Dictionary<string, JsonElement>> ReadPreferences()
     {
-        var path = Path.Combine(Database.RootPath, "native-preferences.json");
-        return File.Exists(path) ? JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(await File.ReadAllTextAsync(path, lifetimeToken)) ?? [] : [];
+        var result = await Run(_ => preferences.ReadAsync(lifetimeToken));
+        await NotifyPreferenceRecovery(result.RecoveryPath);
+        return result.Values;
     }
 
-    public Task SetPreference<T>(string key, T value) => Run(async _ =>
+    public static string? ThemeOf(Dictionary<string, JsonElement> preferences) =>
+        preferences.TryGetValue(ThemeKey, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    public async Task SetPreference<T>(string key, T value)
     {
-        var preferences = await ReadPreferencesFile();
-        preferences[key] = JsonSerializer.SerializeToElement(value);
-        var path = Path.Combine(Database.RootPath, "native-preferences.json");
-        var temporary = path + ".tmp";
-        await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(preferences), lifetimeToken);
-        File.Move(temporary, path, true);
-    });
+        var recoveryPath = await Run(_ => preferences.SetAsync(key, value, lifetimeToken));
+        await NotifyPreferenceRecovery(recoveryPath);
+    }
+
+    private Task NotifyPreferenceRecovery(string? recoveryPath) => recoveryPath is null ? Task.CompletedTask :
+        Notify("Asetuksia palautettu", $"Virheelliset asetukset palautettiin oletusarvoihin. Alkuperäinen asetustiedosto säilytettiin palautuskopiona.\n\nPalautuskopio: {recoveryPath}");
     public bool DialogOpen { get; private set; }
 
-    public async Task<T> Run<T>(Func<LocalDatabase, Task<T>> action)
+    /// <summary>Shows one dialog at a time. The dialog is built once the earlier ones have closed.</summary>
+    private async Task<ContentDialogResult> ShowModal(Func<ContentDialog> build)
     {
-        await operations.WaitAsync(lifetimeToken);
+        await modals.WaitAsync(lifetimeToken);
+        DialogOpen = true;
         try
         {
-            return await Task.Run(() => action(Database), lifetimeToken);
+            return await build().ShowAsync();
         }
         finally
         {
-            operations.Release();
+            DialogOpen = false;
+            modals.Release();
         }
     }
 
-    public async Task Run(Func<LocalDatabase, Task> action) => await Run(async db =>
+    private static void NameButtons(ContentDialog dialog, params (string Button, string Id)[] names) => dialog.Opened += (_, _) =>
     {
-        await action(db);
-        return true;
-    });
-    public async Task<bool> Edit(string title, FrameworkElement content, Func<Task> save, string? deleteLabel = null, Action? delete = null)
+        foreach (var (name, id) in names)
+        {
+            if (FindButton(dialog, name) is { } button) AutomationProperties.SetAutomationId(button, id);
+        }
+    };
+
+    public async Task<bool> Edit(string title, FrameworkElement content, Func<Task>? save, Func<Task<bool>>? delete = null)
     {
-        await modals.WaitAsync(lifetimeToken);
-        var failure = new InfoBar
-        {
-            Severity = InfoBarSeverity.Error,
-            IsClosable = false
-        };
-        var panel = new StackPanel
-        {
-            Spacing = 12
-        };
-        panel.Children.Add(failure);
-        panel.Children.Add(content);
-        var dialog = new ContentDialog
-        {
-            XamlRoot = window.Content.XamlRoot,
-            Title = title,
-            Content = new ScrollViewer
-            {
-                Content = panel,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto
-            },
-            PrimaryButtonText = "Tallenna",
-            CloseButtonText = "Peruuta",
-            SecondaryButtonText = deleteLabel ?? "",
-            DefaultButton = ContentDialogButton.Primary
-        };
-        bool saved = false;
-        dialog.Opened += (_, _) =>
-        {
-            var button = FindButton(dialog, "PrimaryButton");
-            if (button is not null)
-            {
-                AutomationProperties.SetAutomationId(button, "DialogSave");
-            }
+        var result = await ShowModal(() => EditDialog(title, content, save, delete is not null));
+        // Deleting asks for confirmation, which needs this dialog closed.
+        if (result == ContentDialogResult.Secondary && delete is not null) return await delete();
+        return result == ContentDialogResult.Primary;
+    }
 
-            if (FindButton(dialog, "CloseButton") is { } cancel)
-            {
-                AutomationProperties.SetAutomationId(cancel, "DialogCancel");
-            }
-
-            if (FindButton(dialog, "SecondaryButton") is { } secondary)
-            {
-                AutomationProperties.SetAutomationId(secondary, "DialogDelete");
-            }
+    private ContentDialog EditDialog(string title, FrameworkElement content, Func<Task>? save, bool deletable)
+    {
+        var failure = new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = false };
+        var scroll = new ScrollViewer
+        {
+            Content = new StackPanel { Spacing = 12, Children = { failure, content } },
+            Padding = new Thickness(0, 0, 10, 0),
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
         };
+        var dialog = Ui.Dialog(window.Content.XamlRoot, title, scroll, save is null ? "Sulje" : "Peruuta");
+        dialog.SecondaryButtonText = deletable ? "Poista" : "";
+        dialog.DefaultButton = save is null ? ContentDialogButton.Close : ContentDialogButton.Primary;
+        NameButtons(dialog, ("PrimaryButton", "DialogSave"), ("CloseButton", "DialogCancel"), ("SecondaryButton", "DialogDelete"));
+        if (save is null) return dialog;
+        dialog.PrimaryButtonText = "Tallenna";
         dialog.PrimaryButtonClick += async (_, args) =>
         {
             var deferral = args.GetDeferral();
@@ -123,13 +109,13 @@ public sealed partial class AppSession : IDisposable
             {
                 dialog.IsPrimaryButtonEnabled = false;
                 await save();
-                saved = true;
             }
             catch (Exception error)
             {
                 args.Cancel = true;
                 failure.Message = error.Message;
                 failure.IsOpen = true;
+                failure.StartBringIntoView();
             }
             finally
             {
@@ -137,111 +123,22 @@ public sealed partial class AppSession : IDisposable
                 deferral.Complete();
             }
         };
-        DialogOpen = true;
-        ContentDialogResult result;
-        try
-        {
-            result = await dialog.ShowAsync();
-        }
-        finally
-        {
-            DialogOpen = false;
-            modals.Release();
-        }
-
-        if (result == ContentDialogResult.Secondary)
-        {
-            delete?.Invoke();
-        }
-
-        return saved;
+        return dialog;
     }
 
-    public async Task<bool> Confirm(string title, string message)
+    public async Task<bool> Confirm(string title, string message) => await ShowModal(() =>
     {
-        await modals.WaitAsync(lifetimeToken);
-        DialogOpen = true;
-        try
-        {
-            var dialog = new ContentDialog
-            {
-                XamlRoot = window.Content.XamlRoot,
-                Title = title,
-                Content = new TextBlock
-                {
-                    Text = message,
-                    TextWrapping = TextWrapping.Wrap
-                },
-                PrimaryButtonText = "Vahvista",
-                CloseButtonText = "Peruuta",
-                DefaultButton = ContentDialogButton.Close
-            };
-            dialog.Opened += (_, _) =>
-            {
-                if (FindButton(dialog, "PrimaryButton") is { } accept)
-                {
-                    AutomationProperties.SetAutomationId(accept, "ConfirmAccept");
-                }
+        var dialog = Ui.Dialog(window.Content.XamlRoot, title, Ui.Text(message), "Peruuta");
+        dialog.PrimaryButtonText = "Vahvista";
+        dialog.DefaultButton = ContentDialogButton.Close;
+        NameButtons(dialog, ("PrimaryButton", "ConfirmAccept"), ("CloseButton", "ConfirmCancel"));
+        return dialog;
+    }) == ContentDialogResult.Primary;
 
-                if (FindButton(dialog, "CloseButton") is { } cancel)
-                {
-                    AutomationProperties.SetAutomationId(cancel, "ConfirmCancel");
-                }
-            };
-            return await dialog.ShowAsync() == ContentDialogResult.Primary;
-        }
-        finally
-        {
-            DialogOpen = false;
-            modals.Release();
-        }
-    }
+    public Task Notify(string title, string message) => ShowContent(title, Ui.Text(message));
 
-    public async Task Notify(string title, string message)
-    {
-        await modals.WaitAsync(lifetimeToken);
-        DialogOpen = true;
-        try
-        {
-            await new ContentDialog
-            {
-                XamlRoot = window.Content.XamlRoot,
-                Title = title,
-                Content = new TextBlock
-                {
-                    Text = message,
-                    TextWrapping = TextWrapping.Wrap
-                },
-                CloseButtonText = "Sulje"
-            }.ShowAsync();
-        }
-        finally
-        {
-            DialogOpen = false;
-            modals.Release();
-        }
-    }
-
-    public async Task ShowContent(string title, FrameworkElement content)
-    {
-        await modals.WaitAsync(lifetimeToken);
-        DialogOpen = true;
-        try
-        {
-            await new ContentDialog
-            {
-                XamlRoot = window.Content.XamlRoot,
-                Title = title,
-                Content = content,
-                CloseButtonText = "Sulje"
-            }.ShowAsync();
-        }
-        finally
-        {
-            DialogOpen = false;
-            modals.Release();
-        }
-    }
+    public Task ShowContent(string title, FrameworkElement content) =>
+        ShowModal(() => Ui.Dialog(window.Content.XamlRoot, title, content, "Sulje"));
 
     private static Button? FindButton(DependencyObject parent, string name)
     {
@@ -260,11 +157,5 @@ public sealed partial class AppSession : IDisposable
         }
 
         return null;
-    }
-
-    public void Dispose()
-    {
-        lifetime.Cancel();
-        lifetime.Dispose();
     }
 }

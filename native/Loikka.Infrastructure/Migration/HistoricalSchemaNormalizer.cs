@@ -81,12 +81,12 @@ internal static partial class HistoricalSchemaNormalizer
         using (var tx = c.BeginTransaction())
 #pragma warning restore S6966
         {
-            // Preserve the selected source database's DDL; dynamic columns are quoted and numbers are typed integers.
-            // nosemgrep: csharp.lang.security.sqli.csharp-sqli.csharp-sqli
             async Task Run(string statement)
             {
                 await using var cmd = c.CreateCommand();
                 cmd.Transaction = tx;
+                // Preserve the selected source database's DDL; dynamic columns are quoted and numbers are typed integers.
+                // nosemgrep: csharp.lang.security.sqli.csharp-sqli.csharp-sqli
                 cmd.CommandText = statement;
                 await cmd.ExecuteNonQueryAsync();
             }
@@ -188,21 +188,21 @@ internal static partial class HistoricalSchemaNormalizer
     }
 
     private static string Quote(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
-    // Every caller supplies a constant SELECT statement.
-    // nosemgrep: csharp.lang.security.sqli.csharp-sqli.csharp-sqli
     private static async Task<object?> ScalarAsync(SqliteConnection c, string sql)
     {
         await using var cmd = c.CreateCommand();
+        // Every caller supplies a constant SELECT statement.
+        // nosemgrep: csharp.lang.security.sqli.csharp-sqli.csharp-sqli
         cmd.CommandText = sql;
         var result = await cmd.ExecuteScalarAsync();
         return result is DBNull ? null : result;
     }
 
-    // Callers supply constant PRAGMAs or the embedded DatabaseSchema.Sql.
-    // nosemgrep: csharp.lang.security.sqli.csharp-sqli.csharp-sqli
     private static async Task ExecuteAsync(SqliteConnection c, string sql)
     {
         await using var cmd = c.CreateCommand();
+        // Callers supply constant PRAGMAs or the embedded DatabaseSchema.Sql.
+        // nosemgrep: csharp.lang.security.sqli.csharp-sqli.csharp-sqli
         cmd.CommandText = sql;
         await cmd.ExecuteNonQueryAsync();
     }

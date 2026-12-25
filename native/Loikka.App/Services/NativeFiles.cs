@@ -5,8 +5,11 @@ namespace Loikka_App.Services;
 
 public sealed class NativeFiles
 {
+    private const string PhotosFolder = "photos";
     private readonly AppSession session;
     public NativeFiles(AppSession session) => this.session = session;
+    private static readonly string[] ImageExtensions = [".jpg", ".jpeg", ".png", ".gif", ".webp"];
+    public Task<string?> PickImage() => Pick(ImageExtensions);
     public async Task<string?> Pick(params string[] extensions)
     {
         var picker = new FileOpenPicker(session.Window.AppWindow.Id)
@@ -48,8 +51,8 @@ public sealed class NativeFiles
         return full;
     }
 
-    public string? ImageUri(string? path) => string.IsNullOrWhiteSpace(path) ? null : new Uri(Resolve(path)).AbsoluteUri;
-    public async Task<Photo> AddPhoto(string source, string entity, long id, string? eventName)
+    public Uri? ImageUri(string? path) => string.IsNullOrWhiteSpace(path) ? null : new Uri(Resolve(path));
+    public Task<Photo> AddPhoto(string source, string entity, long id, string? eventName) => session.TrackStorage(async () =>
     {
         var photo = await StagePhoto(source, entity, id, eventName);
         try
@@ -58,15 +61,11 @@ public sealed class NativeFiles
         }
         catch
         {
-            DeleteManaged(photo.FilePath);
-            if (photo.ThumbnailPath is not null)
-            {
-                DeleteManaged(photo.ThumbnailPath);
-            }
+            DiscardStaged(photo);
 
             throw;
         }
-    }
+    });
 
     private async Task<Photo> StagePhoto(string source, string entity, long id, string? eventName)
     {
@@ -75,99 +74,82 @@ public sealed class NativeFiles
             throw new InvalidDataException("Valitse kuvan kohde.");
         }
 
-        var ext = Path.GetExtension(source).ToLowerInvariant();
-        if (ext is not (".jpg" or ".jpeg" or ".png" or ".gif" or ".webp"))
-        {
-            throw new InvalidDataException("Kuvatiedoston muotoa ei tueta.");
-        }
-
         return await Task.Run(async () =>
         {
             var key = Guid.NewGuid().ToString("N");
-            string relative = Path.Combine("photos", entity, id.ToString(), key + ext), thumb = Path.Combine("photos", "thumbnails", key + ".png");
-            string target = Resolve(relative), thumbnail = Resolve(thumb);
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            string relative = Path.Combine(PhotosFolder, entity, id.ToString(), key + ImageExtension(source));
+            string thumb = Path.Combine(PhotosFolder, "thumbnails", key + ".png");
+            var target = Resolve(relative);
+            var thumbnail = Resolve(thumb);
             Directory.CreateDirectory(Path.GetDirectoryName(thumbnail)!);
-            try
+            var info = await CopyImage(source, target, thumbnail);
+            return new Photo
             {
-                File.Copy(source, target);
-                var info = await NativeImageCodec.CreateThumbnail(target, thumbnail);
-                return new Photo
-                {
-                    EntityType = entity,
-                    EntityId = id,
-                    FilePath = relative,
-                    ThumbnailPath = thumb,
-                    OriginalName = Path.GetFileName(source),
-                    Width = (int)info.Width,
-                    Height = (int)info.Height,
-                    SizeBytes = new FileInfo(target).Length,
-                    EventName = eventName
-                };
-            }
-            catch
-            {
-                if (File.Exists(target))
-                {
-                    File.Delete(target);
-                }
-
-                if (File.Exists(thumbnail))
-                {
-                    File.Delete(thumbnail);
-                }
-
-                throw new InvalidDataException("Kuvaa ei voitu avata. Tarkista tiedosto ja Windowsin kuvatuki.");
-            }
-        });
+                EntityType = entity,
+                EntityId = id,
+                FilePath = relative,
+                ThumbnailPath = thumb,
+                OriginalName = Path.GetFileName(source),
+                Width = (int)info.Width,
+                Height = (int)info.Height,
+                SizeBytes = info.Bytes,
+                EventName = eventName
+            };
+        }, CancellationToken.None);
     }
 
-    public async Task<string> StageProfile(string source, long athleteId)
+    private static string ImageExtension(string source)
     {
-        var photo = await StagePhoto(source, "athletes", Math.Max(1, athleteId), null);
-        string relative = Path.Combine("profile_photos", "athlete_" + athleteId + "_" + Path.GetFileName(photo.FilePath));
+        var ext = Path.GetExtension(source).ToLowerInvariant();
+        return ImageExtensions.Contains(ext) ? ext : throw new InvalidDataException("Kuvatiedoston muotoa ei tueta.");
+    }
+
+    private static async Task<(uint Width, uint Height, long Bytes)> CopyImage(string source, string target, string? thumbnail = null)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        File.Copy(source, target);
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(Resolve(relative))!);
-            File.Move(Resolve(photo.FilePath), Resolve(relative));
-            return relative;
+            var bytes = new FileInfo(target).Length;
+            var info = await NativeImageCodec.DecodeAsync(target, thumbnail);
+            return (info.Width, info.Height, bytes);
         }
-        finally
+        catch
         {
-            DeleteManaged(photo.FilePath);
-            if (photo.ThumbnailPath is not null)
-            {
-                DeleteManaged(photo.ThumbnailPath);
-            }
+            File.Delete(target);
+            throw;
         }
     }
 
-    public void DiscardProfile(string relative)
+    public Task<string> StageProfile(string source, long athleteId) => Task.Run(async () =>
     {
-        var root = Path.GetFullPath(Path.Combine(session.Database.RootPath, "profile_photos")) + Path.DirectorySeparatorChar;
-        var full = Resolve(relative);
-        if (full.StartsWith(root, StringComparison.OrdinalIgnoreCase) && File.Exists(full))
-        {
-            File.Delete(full);
-        }
-    }
+        var relative = Path.Combine("profile_photos", $"athlete_{athleteId}_{Guid.NewGuid():N}{ImageExtension(source)}");
+        await CopyImage(source, Resolve(relative));
+        return relative;
+    }, CancellationToken.None);
 
-    public async Task DeletePhoto(Photo photo)
+    public void DiscardProfile(string relative) => DeleteIn("profile_photos", relative);
+
+    private void DiscardStaged(Photo photo)
     {
-        await session.Run(async db =>
-        {
-            await db.DeletePhotoAsync(photo.Id);
-            var photos = await db.GetPhotosAsync();
-            var athletes = await db.GetAthletesAsync();
-            var references = photos.SelectMany(p => new[] { p.FilePath, p.ThumbnailPath }).Concat(athletes.Select(a => a.PhotoPath));
-            Loikka.Infrastructure.Photos.ManagedPhotoFiles.DeleteUnreferenced(db.RootPath, [photo.FilePath, photo.ThumbnailPath], references);
-        });
+        DeleteIn(PhotosFolder, photo.FilePath);
+        if (photo.ThumbnailPath is not null) DeleteIn(PhotosFolder, photo.ThumbnailPath);
     }
 
-    private void DeleteManaged(string path)
+    public Task DeletePhotos(IReadOnlyList<Photo> selected) => session.Run(async db =>
+    {
+        await db.DeletePhotosAsync(selected.Select(p => p.Id));
+        var photos = await db.GetPhotosAsync();
+        var athletes = await db.GetAthletesAsync();
+        var references = photos.SelectMany(p => new[] { p.FilePath, p.ThumbnailPath }).Concat(athletes.Select(a => a.PhotoPath));
+        var candidates = selected.SelectMany(p => new[] { p.FilePath, p.ThumbnailPath });
+        Loikka.Infrastructure.Photos.ManagedPhotoFiles.DeleteUnreferenced(db.RootPath, candidates, references);
+    });
+
+    private void DeleteIn(string folder, string path)
     {
         var full = Resolve(path);
-        var root = Path.GetFullPath(Path.Combine(session.Database.RootPath, "photos")) + Path.DirectorySeparatorChar;
+        var root = Path.GetFullPath(Path.Combine(session.Database.RootPath, folder)) + Path.DirectorySeparatorChar;
         if (full.StartsWith(root, StringComparison.OrdinalIgnoreCase) && File.Exists(full))
         {
             File.Delete(full);

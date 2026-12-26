@@ -102,6 +102,23 @@ public sealed class JsonImportTests
     }
 
     [TestMethod]
+    public async Task RepeatedImportWithPhotoKeepsOmittedCreationTime()
+    {
+        var original = await db.SaveAthleteAsync(Person(1, "Aino", "2026-01-01 10:00:00"));
+        var row = Person(1, "Aino", "", "profile_photos/aino.jpg");
+        var data = new ExportData { Version = "1.0.0", Athletes = [row] };
+
+        await db.ImportAsync(data);
+        await db.ImportAsync(data);
+
+        var stored = (await db.GetAthleteAsync(original.Id))!;
+        Assert.AreEqual(original.CreatedAt, stored.CreatedAt);
+        Assert.AreEqual(row.PhotoPath, stored.PhotoPath);
+        Assert.AreEqual("", row.CreatedAt);
+        Assert.AreEqual("", row.UpdatedAt);
+    }
+
+    [TestMethod]
     public async Task ImportWithoutPhotosKeepsThePhotoOfTheSameAthlete()
     {
         await db.SaveAthleteAsync(Person(1, "Aino", "2026-01-01 10:00:00", "profile_photos/aino.jpg"));

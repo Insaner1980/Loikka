@@ -71,8 +71,9 @@ public sealed partial class LocalDatabase
             var existing = await ReadAsync(c, tx, "SELECT * FROM athletes ORDER BY id", ReadAthlete);
             foreach (var row in data.Athletes)
             {
-                var athlete = string.IsNullOrWhiteSpace(row.PhotoPath)
-                    ? row with { PhotoPath = CurrentPhoto(existing, row) ?? row.PhotoPath } : row;
+                var athlete = row with { };
+                if (string.IsNullOrWhiteSpace(row.PhotoPath))
+                    athlete.PhotoPath = CurrentPhoto(existing, row) ?? row.PhotoPath;
                 await WriteAthleteAsync(c, tx, athlete, replaceCreatedAt: !string.IsNullOrWhiteSpace(row.CreatedAt));
             }
 

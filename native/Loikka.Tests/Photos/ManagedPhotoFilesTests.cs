@@ -8,7 +8,7 @@ public sealed class ManagedPhotoFilesTests
     [TestMethod]
     public void DeleteUnreferenced_SharedOriginalAndProfileReference_Survive()
     {
-        var root = Path.Combine(Path.GetTempPath(), "Loikka-photo-" + Guid.NewGuid().ToString("N"));
+        var root = TestData.NewRoot();
         Directory.CreateDirectory(Path.Combine(root, "photos"));
         var shared = Path.Combine(root, "photos", "shared.jpg"); File.WriteAllText(shared, "shared-original");
         try
@@ -23,7 +23,7 @@ public sealed class ManagedPhotoFilesTests
     [TestMethod]
     public void DeleteUnreferenced_OnlyUnreferencedManagedFileIsRemoved()
     {
-        var root = Path.Combine(Path.GetTempPath(), "Loikka-photo-" + Guid.NewGuid().ToString("N"));
+        var root = TestData.NewRoot();
         Directory.CreateDirectory(Path.Combine(root, "photos"));
         var original = Path.Combine(root, "photos", "original.jpg"); File.WriteAllText(original, "original");
         var external = Path.Combine(root, "external.jpg"); File.WriteAllText(external, "external");

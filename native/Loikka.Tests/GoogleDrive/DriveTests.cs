@@ -1,7 +1,6 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using Loikka.Infrastructure.GoogleDrive;
 
 namespace Loikka.Tests.GoogleDrive;
@@ -9,23 +8,6 @@ namespace Loikka.Tests.GoogleDrive;
 [TestClass]
 public sealed class DriveTests
 {
-    private sealed class MemoryTokens : ITokenStore
-    {
-        public StoredTokens? Value = new("access", "refresh", DateTimeOffset.UtcNow.AddHours(1), "test@example.invalid");
-        public Task<StoredTokens?> ReadAsync(CancellationToken token = default) => Task.FromResult(Value);
-        public Task WriteAsync(StoredTokens value, CancellationToken token = default)
-        {
-            Value = value;
-            return Task.CompletedTask;
-        }
-
-        public Task DeleteAsync(CancellationToken token = default)
-        {
-            Value = null;
-            return Task.CompletedTask;
-        }
-    }
-
     private sealed class Handler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, Task<HttpResponseMessage>> action;
@@ -197,7 +179,7 @@ public sealed class DriveTests
     [TestMethod]
     public void ConfigurationUsesOnlyDeterministicDeploymentFilename()
     {
-        var folder = Path.Combine(Path.GetTempPath(), "loikka-oauth-config-" + Guid.NewGuid().ToString("N"));
+        var folder = TestData.NewRoot();
         Directory.CreateDirectory(folder);
         try
         {
@@ -216,7 +198,7 @@ public sealed class DriveTests
     [OSCondition(OperatingSystems.Windows)]
     public async Task ProtectedTokenStoreNeverWritesPlaintextAndRoundTripsSyntheticTokens()
     {
-        var folder = Path.Combine(Path.GetTempPath(), "loikka-drive-" + Guid.NewGuid().ToString("N"));
+        var folder = TestData.NewRoot();
         Directory.CreateDirectory(folder);
         try
         {

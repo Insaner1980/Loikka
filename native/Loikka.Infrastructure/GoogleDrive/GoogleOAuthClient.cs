@@ -76,17 +76,11 @@ public sealed class GoogleOAuthClient
 
             var fields = new Dictionary<string, string>
             {
-                ["client_id"] = configuration.ClientId,
                 ["code"] = code,
                 ["redirect_uri"] = redirect.ToString(),
                 ["grant_type"] = "authorization_code",
                 ["code_verifier"] = verifier
             };
-            if (!string.IsNullOrEmpty(configuration.ClientSecret))
-            {
-                fields["client_secret"] = configuration.ClientSecret;
-            }
-
             var result = await ExchangeAsync(fields, timeout.Token);
             if (string.IsNullOrEmpty(result.RefreshToken))
             {
@@ -183,6 +177,12 @@ public sealed class GoogleOAuthClient
 
     private async Task<StoredTokens> ExchangeAsync(Dictionary<string, string> fields, CancellationToken token)
     {
+        fields["client_id"] = configuration.ClientId;
+        if (!string.IsNullOrEmpty(configuration.ClientSecret))
+        {
+            fields["client_secret"] = configuration.ClientSecret;
+        }
+
         using var response = await http.PostAsync(TokenEndpoint, new FormUrlEncodedContent(fields), token);
         if (!response.IsSuccessStatusCode)
         {
@@ -203,7 +203,7 @@ public sealed class GoogleOAuthClient
     public async Task<AuthStatus> GetStatusAsync(CancellationToken token = default)
     {
         var value = await tokens.ReadAsync(token);
-        return new(value is not null, value?.UserEmail, value?.ExpiresAt);
+        return new(value is not null, value?.UserEmail);
     }
 
     public Task DisconnectAsync(CancellationToken token = default) => tokens.DeleteAsync(token);
@@ -220,15 +220,9 @@ public sealed class GoogleOAuthClient
 
             var fields = new Dictionary<string, string>
             {
-                ["client_id"] = configuration.ClientId,
                 ["refresh_token"] = value.RefreshToken,
                 ["grant_type"] = "refresh_token"
             };
-            if (!string.IsNullOrEmpty(configuration.ClientSecret))
-            {
-                fields["client_secret"] = configuration.ClientSecret;
-            }
-
             var result = await ExchangeAsync(fields, token);
             result = result with
             {

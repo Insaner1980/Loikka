@@ -8,20 +8,17 @@ public sealed class LocalDatabaseTests
     [TestMethod]
     public async Task CleanInstallContainsCatalogAndNoAthletes()
     {
-        var root = Path.Combine(Path.GetTempPath(), "Loikka-test-" + Guid.NewGuid());
+        var root = TestData.NewRoot();
         try
         {
             var database = new LocalDatabase(root);
             await database.InitializeAsync();
-            Assert.HasCount(54, await database.GetDisciplinesAsync());
+            Assert.HasCount(63, await database.GetDisciplinesAsync());
             Assert.IsEmpty(await database.GetAthletesAsync());
         }
         finally
         {
-            if (Directory.Exists(root))
-            {
-                Directory.Delete(root, true);
-            }
+            TestData.Delete(root);
         }
     }
 }

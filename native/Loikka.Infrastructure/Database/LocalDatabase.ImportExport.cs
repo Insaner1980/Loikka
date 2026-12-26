@@ -1,4 +1,5 @@
 using Loikka.Core.Models;
+using Loikka.Infrastructure.Migration;
 using Microsoft.Data.Sqlite;
 using System.Text.Json;
 
@@ -6,22 +7,44 @@ namespace Loikka.Infrastructure.Database;
 
 public sealed partial class LocalDatabase
 {
-    public Task<ExportData> ExportAsync() => TransactionAsync(async (c, tx) => new ExportData { Version = "1.0.0", ExportedAt = DateTime.UtcNow.ToString("O"), Athletes = await ReadAsync(c, tx, "SELECT * FROM athletes ORDER BY id", ReadAthlete), Results = await ReadAsync(c, tx, "SELECT * FROM results ORDER BY id", ReadResult), Competitions = await ReadAsync(c, tx, "SELECT * FROM competitions ORDER BY id", ReadCompetition), Goals = await ReadAsync(c, tx, "SELECT * FROM goals ORDER BY id", ReadGoal), Medals = await ReadAsync(c, tx, "SELECT * FROM medals ORDER BY id", ReadMedal) });
-    public async Task ExportFileAsync(string path) => await File.WriteAllTextAsync(path, JsonSerializer.Serialize(await ExportAsync(), LegacyJson.Options));
-    public async Task ImportFileAsync(string path)
+    public Task<ExportData> ExportAsync() => TransactionAsync(async (c, tx) => new ExportData
     {
-        var json = await File.ReadAllTextAsync(path);
-        using var document = JsonDocument.Parse(json);
-        foreach (var collection in new[]
+        Version = "1.0.0",
+        ExportedAt = DateTime.UtcNow.ToString("O"),
+        Athletes = await ReadAsync(c, tx, "SELECT * FROM athletes ORDER BY id", ReadAthlete),
+        Results = await ReadAsync(c, tx, "SELECT * FROM results ORDER BY id", ReadResult),
+        Competitions = await ReadAsync(c, tx, "SELECT * FROM competitions ORDER BY id", ReadCompetition),
+        Goals = await ReadAsync(c, tx, "SELECT * FROM goals ORDER BY id", ReadGoal),
+        Medals = await ReadAsync(c, tx, "SELECT * FROM medals ORDER BY id", ReadMedal)
+    }, notify: false);
+    public async Task ExportFileAsync(string path)
+    {
+        var data = await ExportAsync();
+        foreach (var athlete in data.Athletes)
         {
-            "athletes",
-            "results",
-            "competitions",
-            "goals",
-            "medals"
+            if (athlete.PhotoPath is not { } photoPath || !Path.IsPathFullyQualified(photoPath)) continue;
+            try
+            {
+                var relative = Path.GetRelativePath(RootPath, photoPath);
+                if (IsSafeImportedPhotoPath(relative)) athlete.PhotoPath = relative;
+            }
+            catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                // Preserve historical references that cannot be represented as managed relative paths.
+            }
         }
 
-        )
+        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(data, LegacyJson.Options));
+    }
+    public static async Task<ExportData> ReadImportFileAsync(string path, CancellationToken token = default)
+    {
+        var json = await File.ReadAllTextAsync(path, token);
+        using var document = JsonDocument.Parse(json);
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            throw new InvalidDataException("JSON-tuonnin juuren on oltava objekti.");
+        }
+        foreach (var collection in new[] { "athletes", "results", "competitions", "goals", "medals" })
         {
             if (!document.RootElement.TryGetProperty(collection, out var value) || value.ValueKind != JsonValueKind.Array)
             {
@@ -29,21 +52,29 @@ public sealed partial class LocalDatabase
             }
         }
 
-        var data = JsonSerializer.Deserialize<ExportData>(json, LegacyJson.Options) ?? throw new InvalidDataException("Empty JSON export.");
-        await ImportAsync(data);
+        return JsonSerializer.Deserialize<ExportData>(json, LegacyJson.Options) ?? throw new InvalidDataException("Empty JSON export.");
+    }
+
+    public async Task ValidateImportAsync(ExportData data)
+    {
+        ValidateImport(data);
+        await ValidateImportReferencesAsync(data);
     }
 
     public async Task ImportAsync(ExportData data)
     {
-        ValidateImport(data);
-        await ValidateImportReferencesAsync(data);
+        await ValidateImportAsync(data);
         await BackupBeforeImportAsync();
         await TransactionAsync(async (c, tx) =>
         {
             await ExecuteAsync(c, tx, "PRAGMA defer_foreign_keys=ON");
+            var existing = await ReadAsync(c, tx, "SELECT * FROM athletes ORDER BY id", ReadAthlete);
             foreach (var row in data.Athletes)
             {
-                await WriteAthleteAsync(c, tx, row);
+                var athlete = row with { };
+                if (string.IsNullOrWhiteSpace(row.PhotoPath))
+                    athlete.PhotoPath = CurrentPhoto(existing, row) ?? row.PhotoPath;
+                await WriteAthleteAsync(c, tx, athlete, replaceCreatedAt: !string.IsNullOrWhiteSpace(row.CreatedAt));
             }
 
             foreach (var row in data.Competitions)
@@ -66,26 +97,36 @@ public sealed partial class LocalDatabase
                 await WriteMedalAsync(c, tx, row);
             }
 
-            foreach (var row in data.Results)
-            {
-                await ValidateParentAsync(c, tx, row);
-            }
-
-            await using var fk = Command(c, tx, "PRAGMA foreign_key_check");
-            await using (var reader = await fk.ExecuteReaderAsync())
-                if (await reader.ReadAsync())
-                {
-                    throw new InvalidDataException($"Import contains an unresolved relationship in {reader.GetString(0)} row {reader.GetValue(1)}.");
-                }
-
+            await ValidateImportedRelationshipsAsync(c, tx, data);
             return true;
         });
     }
 
+    private static async Task ValidateImportedRelationshipsAsync(SqliteConnection c, SqliteTransaction tx, ExportData data)
+    {
+        foreach (var row in data.Results)
+        {
+            await ValidateParentAsync(c, tx, row);
+        }
+
+        await using var fk = Command(c, tx, "PRAGMA foreign_key_check");
+        await using var reader = await fk.ExecuteReaderAsync();
+        if (await reader.ReadAsync())
+        {
+            throw new InvalidDataException($"Import contains an unresolved relationship in {reader.GetString(0)} row {reader.GetValue(1)}.");
+        }
+    }
+
+    // The Android app exports no photo paths, so a missing path does not mean that the photo was removed.
+    private static string? CurrentPhoto(List<Athlete> existing, Athlete imported) =>
+        Identify(imported).FindIn(existing, existing.Find(a => a.Id == imported.Id), Identify)?.PhotoPath;
+
+    private static AthleteIdentity Identify(Athlete athlete) => new(athlete.FirstName, athlete.LastName,
+        athlete.BirthYear.ToString(System.Globalization.CultureInfo.InvariantCulture), athlete.CreatedAt);
+
     private async Task BackupBeforeImportAsync()
     {
         var directory = Path.Combine(RootPath, "backups");
-        Directory.CreateDirectory(directory);
         var path = Path.Combine(directory, $"pre-import-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.db");
         await CreateSnapshotAsync(path);
     }
@@ -112,9 +153,9 @@ public sealed partial class LocalDatabase
     private async Task ValidateImportReferencesAsync(ExportData data)
     {
         await using var c = await OpenAsync();
-        var athletes = (await ReadAsync(c, null, "SELECT * FROM athletes", ReadAthlete)).Select(x => x.Id).Concat(data.Athletes.Select(x => x.Id)).ToHashSet();
-        var disciplines = (await ReadAsync(c, null, "SELECT * FROM disciplines", ReadDiscipline)).Select(x => x.Id).ToHashSet();
-        var competitions = (await ReadAsync(c, null, "SELECT * FROM competitions", ReadCompetition)).Select(x => x.Id).Concat(data.Competitions.Select(x => x.Id)).ToHashSet();
+        var athletes = (await ReadAsync(c, null, "SELECT id FROM athletes", r => r.GetInt64(0))).Concat(data.Athletes.Select(x => x.Id)).ToHashSet();
+        var disciplines = (await GetDisciplinesAsync()).Select(x => x.Id).ToHashSet();
+        var competitions = (await ReadAsync(c, null, "SELECT id FROM competitions", r => r.GetInt64(0))).Concat(data.Competitions.Select(x => x.Id)).ToHashSet();
         var results = (await ReadAsync(c, null, "SELECT * FROM results", ReadResult)).ToDictionary(x => x.Id);
         foreach (var r in data.Results)
         {
@@ -136,7 +177,7 @@ public sealed partial class LocalDatabase
         }
     }
 
-    private static void ValidateImport(ExportData data)
+    private void ValidateImport(ExportData data)
     {
         if (data.Version != "1.0.0")
         {
@@ -162,12 +203,6 @@ public sealed partial class LocalDatabase
             }
         }
 
-
-
-
-
-
-
         Ids(data.Athletes, x => x.Id);
         Ids(data.Results, x => x.Id);
         Ids(data.Competitions, x => x.Id);
@@ -178,22 +213,6 @@ public sealed partial class LocalDatabase
         ValidateImportedCompetitions(data);
         ValidateImportedGoals(data);
         ValidateImportedMedals(data);
-        var results = data.Results.ToDictionary(x => x.Id);
-        foreach (var r in data.Results)
-        {
-            var seen = new HashSet<long>
-            {
-                r.Id
-            };
-            var item = r;
-            while (item.CombinedEventId is long parent && results.TryGetValue(parent, out item!))
-            {
-                if (!seen.Add(parent))
-                {
-                    throw new InvalidDataException("Combined results contain a cycle.");
-                }
-            }
-        }
     }
 
     private static void ValidateResultReferences(Dictionary<long, Result> results, HashSet<long> athletes, HashSet<long> disciplines)
@@ -225,7 +244,7 @@ public sealed partial class LocalDatabase
         }
     }
 
-    private static void ValidateImportedAthletes(ExportData data)
+    private void ValidateImportedAthletes(ExportData data)
     {
         foreach (var a in data.Athletes)
         {
@@ -234,7 +253,53 @@ public sealed partial class LocalDatabase
                 throw new InvalidDataException("Invalid athlete.");
             }
 
+            if (!IsSafeImportedPhotoPath(a.PhotoPath))
+            {
+                throw new InvalidDataException("JSON-tuonti hylättiin: urheilijan profiilikuvan polun on oltava suhteellinen polku photos- tai profile_photos-kansion sisällä. Tietoja ei muutettu.");
+            }
+
             ValidateImportMetadata(a.AdditionalData);
+        }
+    }
+
+    private static bool IsSafePathSegment(string segment)
+    {
+        if (segment is "." or "..") return true;
+        if (segment != segment.TrimEnd(' ', '.')) return false;
+        var name = segment.Split('.')[0].TrimEnd(' ').ToUpperInvariant();
+        return !(name is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$" ||
+            name.Length == 4 && (name.StartsWith("COM", StringComparison.Ordinal) || name.StartsWith("LPT", StringComparison.Ordinal)) &&
+            name[3] is >= '1' and <= '9' or '¹' or '²' or '³');
+    }
+
+    private bool IsSafeImportedPhotoPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return true;
+        }
+
+        // Validate Windows path syntax without resolving files or requiring images to exist.
+        var relative = path.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
+        if (Path.IsPathRooted(relative) || relative.Any(c => c < ' ' || c is '<' or '>' or ':' or '"' or '|' or '?' or '*'))
+        {
+            return false;
+        }
+
+        if (!relative.Split(Path.DirectorySeparatorChar).All(IsSafePathSegment)) return false;
+
+        try
+        {
+            var full = LegacyMigrationService.ResolveManagedPath(RootPath, relative);
+            var canonical = Path.GetRelativePath(RootPath, Path.TrimEndingDirectorySeparator(full));
+            var separator = canonical.IndexOf(Path.DirectorySeparatorChar);
+            return separator > 0 &&
+                (canonical[..separator].Equals("photos", StringComparison.OrdinalIgnoreCase) ||
+                 canonical[..separator].Equals("profile_photos", StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException or InvalidDataException)
+        {
+            return false;
         }
     }
 

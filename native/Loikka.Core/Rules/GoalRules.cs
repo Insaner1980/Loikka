@@ -39,15 +39,4 @@ public static class GoalRules
         if (currentBest is null || discipline is null) return null;
         return Math.Max(0, discipline.LowerIsBetter ? currentBest.Value - goal.TargetValue : goal.TargetValue - currentBest.Value);
     }
-
-    public static bool IsAchieved(Goal goal, IEnumerable<Result> results)
-    {
-        var discipline = DisciplineCatalog.Find(goal.DisciplineId);
-        if (goal.Status != "active" || discipline is null)
-        {
-            return false;
-        }
-
-        return results.Any(x => x.AthleteId == goal.AthleteId && x.DisciplineId == goal.DisciplineId && RecordRules.IsValid(x) && double.IsFinite(x.Value) && (discipline.LowerIsBetter ? x.Value <= goal.TargetValue : x.Value >= goal.TargetValue));
-    }
 }

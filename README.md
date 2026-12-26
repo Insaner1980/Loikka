@@ -4,6 +4,8 @@ Loikka on WinUI 3- ja .NET 10 -työpöytäsovellus yleisurheilutulosten seuranta
 
 ## Koonti ja testit
 
+Toteutuneet testitulokset, niiden rajaukset ja säilytettävät ohjelmaversiot on koottu tiedostoon [TEST_RESULTS.md](docs/TEST_RESULTS.md). Alkuperäinen näyttö säilytetään yhdessä paikallisessa ZIP-arkistossa; arkiston polku on yhteenvedossa.
+
 Aja projektin juurihakemistossa:
 
 ```powershell

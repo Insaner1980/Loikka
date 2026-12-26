@@ -5,7 +5,6 @@ namespace Loikka.Core.Formatting;
 
 public static class SegmentedInput
 {
-    private const string SecondsKey = "seconds";
     private static bool IsUnscaled(Discipline discipline) => discipline.Id == 54 || discipline.Category == "combined";
     public static double ToStoredValue(int input, Discipline discipline) => IsUnscaled(discipline) ? input : input / 100.0;
     public static int FromStoredValue(double value, Discipline discipline) => checked((int)Math.Floor(value * (IsUnscaled(discipline) ? 1 : 100) + .5));
@@ -61,30 +60,5 @@ public static class SegmentedInput
         }
 
         return digits[..Math.Min(digits.Length, showMinutes ? 2 : 3)];
-    }
-
-    public static string? NavigateTime(string field, string key, string text, int caret, bool showMinutes)
-    {
-        if ((key == "Backspace" && text.Length == 0) || (key == "ArrowLeft" && caret == 0))
-        {
-            return field switch
-            {
-                "hundredths" => SecondsKey,
-                SecondsKey when showMinutes => "minutes",
-                _ => null
-            };
-        }
-
-        if (key == "ArrowRight" && caret == text.Length)
-        {
-            return field switch
-            {
-                "minutes" when showMinutes => SecondsKey,
-                SecondsKey => "hundredths",
-                _ => null
-            };
-        }
-
-        return null;
     }
 }

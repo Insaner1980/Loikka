@@ -1,7 +1,5 @@
 using System.Text.Json;
-using Loikka.Core.Models;
-using Loikka.Core.Formatting;
-using Microsoft.UI.Xaml.Controls;
+using Loikka_App.Pages;
 
 namespace Loikka_App.Services;
 
@@ -10,10 +8,9 @@ public sealed class GoalCelebrations
     private readonly AppSession session;
     private readonly HashSet<long> celebrated = [];
     public GoalCelebrations(AppSession session) => this.session = session;
-    public async Task Initialize()
+    public async Task Initialize(Dictionary<string, JsonElement> preferences)
     {
         celebrated.Clear();
-        var preferences = await session.ReadPreferences();
         if (preferences.TryGetValue("loikka-celebrated-goals", out var value))
         {
             foreach (var id in value.EnumerateArray()) celebrated.Add(id.GetInt64());
@@ -30,11 +27,11 @@ public sealed class GoalCelebrations
         var goals = await session.Run(db => db.GetGoalsAsync());
         var achieved = goals.Where(g => g.Status == "achieved" && !celebrated.Contains(g.Id)).ToList();
         if (achieved.Count == 0) return;
-        var athletes = await session.Run(db => db.GetAthletesAsync()); var disciplines = await session.Run(db => db.GetDisciplinesAsync());
+        var (athletes, disciplines) = await session.Run(async db => (await db.GetAthletesAsync(), await db.GetDisciplinesAsync()));
         var text = string.Join("\n\n", achieved.Select(g =>
         {
             var athlete = athletes.FirstOrDefault(a => a.Id == g.AthleteId); var discipline = disciplines.FirstOrDefault(d => d.Id == g.DisciplineId);
-            return $"{athlete?.FirstName} {athlete?.LastName}: {discipline?.Name} {(discipline is null ? g.TargetValue.ToString() : ResultFormatter.Value(g.TargetValue, discipline))}";
+            return $"{Ui.Name(athlete)}: {discipline?.Name} {(discipline is null ? g.TargetValue.ToString() : Ui.Value(g.TargetValue, discipline))}";
         }));
         foreach (var goal in achieved) celebrated.Add(goal.Id);
         await Save();

@@ -1,6 +1,5 @@
 [
   {
-    "id": "getting-started",
     "title": "Aloitus",
     "description": "Ensimmäiset askeleet",
     "keywords": [
@@ -38,11 +37,18 @@
           "Valitse urheilija, laji, tulos ja päivämäärä",
           "Klikkaa Tallenna"
         ]
+      },
+      {
+        "type": "heading",
+        "text": "Vaalea tai tumma teema"
+      },
+      {
+        "type": "paragraph",
+        "text": "Avaa Asetukset ja sieltä Ulkoasu. Valitse teemaksi Laitteen mukaan, Vaalea tai Tumma. Valinta koskee vain tätä tietokonetta."
       }
     ]
   },
   {
-    "id": "dashboard",
     "title": "Lähtöviiva",
     "description": "Etusivun käyttö",
     "keywords": [
@@ -57,41 +63,29 @@
     "content": [
       {
         "type": "paragraph",
-        "text": "Lähtöviiva on sovelluksen etusivu. Siinä näet yhdellä silmäyksellä:"
+        "text": "Lisää ensimmäinen urheilija suoraan Lähtöviivalta. Kun urheilija on lisätty, voit kirjata uuden tuloksen samasta paikasta."
       },
       {
         "type": "heading",
-        "text": "Tilastokortit"
+        "text": "Yhteenveto"
+      },
+      {
+        "type": "paragraph",
+        "text": "Ylärivi kertoo urheilijoiden, tulosten, omien ennätysten ja mitalien määrät. Ennätyksiin lasketaan kaikkien kausien parhaat tulokset lajeittain ja välineittäin."
       },
       {
         "type": "list",
         "items": [
-          "Urheilijat - Kuinka monta urheilijaa on kirjattu",
-          "Tulokset - Tulosten kokonaismäärä",
-          "Ennätyksiä - Tänä vuonna rikotut ennätykset",
-          "Mitalit - Mitaleiden kokonaismäärä"
+          "Tulevat kilpailut näyttää kaksi seuraavaa kilpailua.",
+          "Viimeisimmät tulokset näyttää neljä uusinta tulosta tulospäivän mukaan.",
+          "Avaa urheilijan profiili valitsemalla hänen nimensä.",
+          "Tavoitteissa näet kaksi pisimmälle edennyttä aktiivista tavoitetta.",
+          "Näytä kaikki avaa kyseisen osion oman sivun."
         ]
-      },
-      {
-        "type": "heading",
-        "text": "Tulevat kilpailut"
-      },
-      {
-        "type": "paragraph",
-        "text": "Lista lähestyvistä kilpailuista päivämäärän mukaan järjestettynä."
-      },
-      {
-        "type": "heading",
-        "text": "Viimeisimmät tulokset"
-      },
-      {
-        "type": "paragraph",
-        "text": "Kolme viimeksi lisättyä tulosta. OE-, KE- ja SE-merkinnät näkyvät, jos tulos on ennätys."
       }
     ]
   },
   {
-    "id": "athletes",
     "title": "Urheilijat",
     "description": "Urheilijoiden hallinta",
     "keywords": [
@@ -111,7 +105,7 @@
       },
       {
         "type": "paragraph",
-        "text": "Urheilijat-sivulla näet kaikki urheilijat kortteina. Jokaisessa kortissa näkyy profiilikuva, nimi, ikäluokka, seura, mitalit ja ennätysten määrä."
+        "text": "Urheilijan kuvakortissa näkyvät nimi, ikäsarja, tulosten, ennätysten ja mitalien määrät sekä viimeisimmän kilpailun päivämäärä. Profiilin yhteenvedossa näet mitalit, ennätykset, kehityksen ja viimeisimmät tulokset. Ennätykset-välilehdellä voit verrata valitun kauden parasta tulosta omaan ennätykseen."
       },
       {
         "type": "heading",
@@ -132,7 +126,7 @@
       },
       {
         "type": "paragraph",
-        "text": "Avaa urheilijan profiili ja klikkaa \"Muokkaa\" ylhäällä."
+        "text": "Valitse urheilijan profiilin kolmen pisteen valikosta \"Muokkaa\". Profiilikuvan vaihtaminen tai poistaminen profiilista ei poista aiempaa kuvatiedostoa tietokoneelta."
       },
       {
         "type": "heading",
@@ -140,7 +134,7 @@
       },
       {
         "type": "paragraph",
-        "text": "Avaa urheilijan profiili ja klikkaa roskakori-ikonia ylhäällä."
+        "text": "Valitse urheilijan profiilin kolmen pisteen valikosta \"Poista urheilija\". Urheilijan ja hänen tulostensa kuvaliitteet poistuvat galleriasta, mutta profiili- ja galleriakuvien tiedostot säilyvät tietokoneella."
       },
       {
         "type": "heading",
@@ -148,7 +142,7 @@
       },
       {
         "type": "paragraph",
-        "text": "Sovellus laskee ikäluokan automaattisesti syntymävuoden perusteella:"
+        "text": "Ikäsarja määräytyy sen mukaan, kuinka monta vuotta urheilija täyttää kalenterivuonna. Tuloksissa käytetään tuloksen vuotta."
       },
       {
         "type": "table",
@@ -159,14 +153,14 @@
         "rows": [
           {
             "cols": [
-              "T7, T9, T11...",
-              "Tyttö, ikäluokat 7, 9, 11, 13, 15, 17"
+              "T8–T15, P8–P15",
+              "Tytöillä ja pojilla on oma sarja jokaiselle ikävuodelle."
             ]
           },
           {
             "cols": [
-              "N",
-              "Nainen (aikuinen)"
+              "N17, N19, N22, N / M17, M19, M22, M",
+              "16–17-, 18–19- ja 20–22-vuotiaat sekä yleinen sarja"
             ]
           }
         ]
@@ -174,7 +168,6 @@
     ]
   },
   {
-    "id": "results",
     "title": "Tulokset",
     "description": "Tulosten kirjaaminen",
     "keywords": [
@@ -194,6 +187,14 @@
       "status"
     ],
     "content": [
+      {
+        "type": "heading",
+        "text": "Tulosten selaaminen"
+      },
+      {
+        "type": "paragraph",
+        "text": "Voit järjestää tulokset sarakeotsikoista. Näytä kaikki avaa koko luettelon kerralla. Valitse Lisää suodattimia, kun haluat rajata tuloksia tyypin tai ikäsarjan mukaan tai tyhjentää suodattimet."
+      },
       {
         "type": "heading",
         "text": "Tuloksen lisääminen"
@@ -287,7 +288,7 @@
       },
       {
         "type": "paragraph",
-        "text": "Pikajuoksuissa, pituushypyssä, kolmiloikassa ja aitajuoksuissa voit kirjata tuulen (esim. +1.8 tai -0.5). Jos tuuli on yli +2.0 m/s, tulos merkitään tuuliavusteiseksi (14v ja vanhemmat)."
+        "text": "Pikajuoksuissa, pituushypyssä, kolmiloikassa ja aitajuoksuissa voit kirjata tuulen (esim. +1.8 tai -0.5). Myötätuuliraja on +2,0 m/s. Loikka soveltaa sitä ennen vuotta 2027 vähintään 14-vuotiaisiin ja vuodesta 2027 myös lapsiin. Vuodesta 2027 alkaen 12–13-vuotiaiden ulkoratatulos tarvitsee tuulilukeman näissä lajeissa. Merkitse hallikilpailun tasoksi Hallikisat."
       },
       {
         "type": "heading",
@@ -339,19 +340,18 @@
       {
         "type": "list",
         "items": [
-          "OE (Oma ennätys) = Paras tulos koskaan kyseisessä lajissa",
-          "KE (Kauden ennätys) = Paras tulos tänä vuonna",
+          "OE (Oma ennätys) = Paras vertailukelpoinen kilpailutulos lajissa",
+          "KE (Kauden ennätys) = Paras kilpailutulos kyseisenä kalenterivuonna",
           "SE (Suomen ennätys) = Suomen ennätys"
         ]
       },
       {
         "type": "note",
-        "text": "Tuuliavusteiset tulokset (tuuli > +2.0 m/s) eivät voi olla virallisia ennätyksiä 14-vuotiailla ja vanhemmilla."
+        "text": "Harjoituksesta ei tule kilpailuennätystä tai taitomerkkiä. Taitomerkkirajat ovat vuodesta 2026 alkaen 8–13-vuotiaille. Merkitse keihään paino grammoina ja muut välinepainot kiloina. Aitakorkeuden voi kirjoittaa esimerkiksi muodossa 76,2."
       }
     ]
   },
   {
-    "id": "competitions",
     "title": "Kilpailut",
     "description": "Kilpailujen hallinta",
     "keywords": [
@@ -406,7 +406,6 @@
     ]
   },
   {
-    "id": "calendar",
     "title": "Kalenteri",
     "description": "Kalenterinäkymä",
     "keywords": [
@@ -428,19 +427,18 @@
       {
         "type": "list",
         "items": [
-          "Vaihda kuukautta nuolilla tai ← → näppäimillä",
-          "Mene tähän päivään painamalla T",
-          "Klikkaa päivää nähdäksesi kilpailun tiedot"
+          "Vaihda kuukautta kalenterin nuolilla.",
+          "Valitse Näytä tulevat kilpailut nähdäksesi lähestyvät kilpailut.",
+          "Valitse päivä ja avaa haluamasi kilpailu luettelosta."
         ]
       },
       {
         "type": "paragraph",
-        "text": "Päivät joissa on kilpailu on merkitty pisteellä."
+        "text": "Kilpailupäivät on merkitty kalenteriin. Kilpailuluettelo näkyy kalenterin vieressä."
       }
     ]
   },
   {
-    "id": "statistics",
     "title": "Tilastot",
     "description": "Kaaviot ja kehitys",
     "keywords": [
@@ -453,7 +451,7 @@
     "content": [
       {
         "type": "paragraph",
-        "text": "Tilastot-sivulla näet kaavioita urheilijoiden kehityksestä."
+        "text": "Tilastot-sivulla näet kaavioita urheilijoiden kehityksestä. Avaa Kaavion arvot, jos haluat lukea tulokset luettelona."
       },
       {
         "type": "heading",
@@ -463,7 +461,7 @@
         "type": "list",
         "items": [
           "Tuloskehitys - Miten tulokset ovat kehittyneet",
-          "Lajivertailu - Tulokset eri lajeissa",
+          "Voit näyttää tavoitteen ja taitomerkkirajat, kun ne ovat saatavilla valitulle lajille ja sarjalle.",
           "Vuosivertailu - Eri vuosien tulosten vertailu"
         ]
       },
@@ -473,12 +471,11 @@
       },
       {
         "type": "paragraph",
-        "text": "Voit valita urheilijan, lajin ja aikavälin näytettäville tilastoille."
+        "text": "Valitse urheilija, laji ja kausi. Harjoitukset, kilpailut ja eri välineillä tehdyt tulokset ovat omissa kaavioissaan."
       }
     ]
   },
   {
-    "id": "goals",
     "title": "Tavoitteet",
     "description": "Tavoitteiden seuranta",
     "keywords": [
@@ -518,15 +515,14 @@
       {
         "type": "list",
         "items": [
-          "Kesken - Tavoitetta ei ole vielä saavutettu",
-          "Lähellä! - Alle 10% puuttuu",
-          "Saavutettu - Tavoite saavutettu"
+          "Aktiiviset tavoitteet ovat vielä kesken.",
+          "Hylätyt tavoitteet näkyvät Kaikki-valinnalla.",
+          "Saavutetut tavoitteet näkyvät omassa osiossaan."
         ]
       }
     ]
   },
   {
-    "id": "photos",
     "title": "Kuvat",
     "description": "Kuvagallerian käyttö",
     "keywords": [
@@ -544,14 +540,14 @@
       },
       {
         "type": "paragraph",
-        "text": "Kuvia voi lisätä kolmella tavalla:"
+        "text": "Avaa Kuvat ja valitse Lisää kuva."
       },
       {
         "type": "numbered-list",
         "items": [
-          "Urheilijan profiilissa: Avaa profiili → Kuvat-välilehti → Lisää kuva",
-          "Tuloksen yhteydessä: Avaa tulos → Lisää kuva",
-          "Yleinen galleria: Kuvat-sivu → Lisää kuva"
+          "Valitse kuva tietokoneelta.",
+          "Valitse urheilija tai kilpailu, johon kuva liitetään.",
+          "Voit antaa tapahtumalle nimen ennen tallentamista."
         ]
       },
       {
@@ -563,13 +559,24 @@
         "items": [
           "Klikkaa kuvaa avataksesi sen isompana",
           "Selaa kuvia ← → nuolinäppäimillä",
-          "Sulje painamalla Esc, klikkaamalla × tai kuvan ulkopuolelle"
+          "Sulje painamalla Esc, valitsemalla Sulje tai napsauttamalla kuvan ulkopuolelle"
         ]
+      },
+      {
+        "type": "heading",
+        "text": "Kuvien poistaminen"
+      },
+      {
+        "type": "paragraph",
+        "text": "Urheilijan, tuloksen tai kilpailun poistaminen poistaa siihen liitettyjen kuvien galleriatiedot, mutta jättää kuvatiedostot tietokoneelle. Profiilikuvan vaihtaminen tai poistaminen profiilista säilyttää myös aiemman kuvatiedoston."
+      },
+      {
+        "type": "paragraph",
+        "text": "Kuvan erillinen poistaminen galleriasta tai kuvankatselusta poistaa galleriatiedot. Kuva- ja pikkukuvatiedostot voidaan poistaa Loikan kuvakansioista, jos niitä ei käytetä muissa kuvissa tai profiileissa. Ulkopuoliset alkuperäistiedostot säilyvät."
       }
     ]
   },
   {
-    "id": "shortcuts",
     "title": "Pikanäppäimet",
     "description": "Näppäinoikotiet",
     "keywords": [
@@ -738,7 +745,6 @@
     ]
   },
   {
-    "id": "glossary",
     "title": "Sanasto",
     "description": "OE, KE, SE, DNS, DNF...",
     "keywords": [
@@ -775,7 +781,7 @@
           {
             "cols": [
               "KE",
-              "Kauden ennätys - paras tulos tänä vuonna"
+              "Kauden ennätys - paras kilpailutulos kyseisenä vuonna"
             ]
           },
           {
@@ -898,7 +904,6 @@
     ]
   },
   {
-    "id": "backup",
     "title": "Varmuuskopiointi",
     "description": "Tietojen vienti ja tuonti",
     "keywords": [
@@ -912,13 +917,13 @@
     "content": [
       {
         "type": "heading",
-        "text": "Vie tiedot (tallenna varmuuskopio)"
+        "text": "Vie tiedot JSON-tiedostoon"
       },
       {
         "type": "numbered-list",
         "items": [
-          "Avaa Asetukset",
-          "Klikkaa \"Vie tiedot\"",
+          "Avaa asetuksista Tietojen tuonti ja vienti",
+          "Klikkaa \"Vie tiedot JSON-tiedostoon\"",
           "Valitse tallennuspaikka",
           "Anna tiedostolle nimi",
           "Klikkaa Tallenna"
@@ -926,24 +931,40 @@
       },
       {
         "type": "paragraph",
-        "text": "Tiedosto tallentuu .json-muodossa ja sisältää urheilijat, tulokset, kilpailut ja tavoitteet."
+        "text": "Tiedosto tallentuu .json-muodossa ja sisältää urheilijat, tulokset, kilpailut, tavoitteet ja mitalit. Kuvatiedostot, kuvagallerian tiedot, kilpailujen osallistujalistat ja sovelluksen asetukset eivät sisälly vientiin. Urheilijan tietoihin tallennettu profiilikuvan polku sisältyy vientiin, mutta kuvatiedosto ei siirry mukana."
       },
       {
         "type": "heading",
-        "text": "Tuo tiedot (palauta varmuuskopiosta)"
+        "text": "Tuo JSON-tiedosto"
       },
       {
         "type": "numbered-list",
         "items": [
-          "Avaa Asetukset",
-          "Klikkaa \"Tuo tiedot\"",
+          "Avaa asetuksista Tietojen tuonti ja vienti",
+          "Klikkaa \"Tuo JSON-tiedosto\"",
           "Valitse aiemmin tallennettu .json-tiedosto",
           "Klikkaa Avaa"
         ]
       },
       {
         "type": "note",
-        "text": "Tuonti korvaa nykyiset tiedot. Varmista että sinulla on varmuuskopio ennen tuontia."
+        "text": "JSON-tuonti lisää uudet tietueet ja päivittää samalla tunnisteella (ID) löytyvien tietueiden tiedot; niiden alkuperäiset luontiajat säilyvät. Jos tiedostossa ei ole urheilijan profiilikuvaa, nykyinen kuva säilyy. Tuontitiedostosta puuttuvia tietueita ei poisteta. JSON-tuonti ei ole koko tietokannan varmuuskopion palautus. Sovellus tekee ennen tuontia tietokannasta palautuskopion."
+      },
+      {
+        "type": "heading",
+        "text": "Google Drive -varmuuskopion kuvat"
+      },
+      {
+        "type": "paragraph",
+        "text": "Driveen varmuuskopioitavat kuvat haetaan Loikan kuvakansioista valittujen kuvaluokkien ja mahdollisten yksittäisvalintojen mukaan. Mukaan voi tulla myös säilyneitä kuvatiedostoja, joihin nykyiset tiedot eivät enää viittaa, kuten poistetun urheilijan kuvia tai aiempia profiilikuvia."
+      },
+      {
+        "type": "heading",
+        "text": "Drive-varmuuskopion poistaminen"
+      },
+      {
+        "type": "paragraph",
+        "text": "Asetusten \"Poista valittu tietokantakopio\" poistaa Drivesta vain valitun tietokantatiedoston. Kuvat, kuvakansiot ja varmuuskopion sisältöluettelo (manifesti) jäävät Driveen. Paikalliset tiedot säilyvät."
       },
       {
         "type": "heading",
@@ -951,15 +972,15 @@
       },
       {
         "type": "paragraph",
-        "text": "Tiedot tallennetaan automaattisesti kansioon:"
+        "text": "Natiivin Windows-version Release-julkaisussa tiedot tallennetaan oletusarvoisesti kansioon:"
       },
       {
         "type": "paragraph",
-        "text": "C:\\Users\\[käyttäjänimi]\\AppData\\Roaming\\com.loikka.app\\"
+        "text": "%LOCALAPPDATA%\\Loikka.Native.Beta"
       },
       {
         "type": "paragraph",
-        "text": "Pääset sinne painamalla Windows + R, kirjoittamalla %APPDATA%\\com.loikka.app ja painamalla Enter."
+        "text": "Pääset oletuskansioon painamalla Windows + R, kirjoittamalla %LOCALAPPDATA%\\Loikka.Native.Beta ja painamalla Enter. Jos käynnistyksessä annetaan --data-root, tiedot tallennetaan sillä määritettyyn kansioon. Debug-kehitysversio vaatii erikseen määritetyn kansion --data-root-valinnalla."
       }
     ]
   }

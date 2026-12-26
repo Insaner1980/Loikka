@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Executable, [Parameter(Mandatory)][string]$DataRoot, [Parameter(Mandatory)][string]$EvidenceRoot)
+﻿param([Parameter(Mandatory)][string]$Executable, [Parameter(Mandatory)][string]$DataRoot, [Parameter(Mandatory)][string]$EvidenceRoot)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -75,7 +75,11 @@ try {
  $taskExpectedMinimumHeight=[Math]::Min([Math]::Ceiling(600*$taskScale)+$taskFrameHeight,$taskWork.Height)
  if($taskMin.MinTrack.X -ne $taskExpectedMinimumWidth -or $taskMin.MinTrack.Y -ne $taskExpectedMinimumHeight){throw 'Minimum track size does not match the monitor-clamped minimum.'}
  [void][LoikkaWindowCheck]::SetWindowPos($taskHandle,[IntPtr]::Zero,0,0,$taskMin.MinTrack.X,$taskMin.MinTrack.Y,0x16)
- Start-Sleep -Milliseconds 250
+ $null=Wait-Check {
+  $measured=New-Object LoikkaWindowCheck+RECT
+  [void][LoikkaWindowCheck]::GetClientRect($taskHandle,[ref]$measured)
+  $measured.Right -eq $taskExpectedMinimumWidth-$taskFrameWidth -and $measured.Bottom -eq $taskExpectedMinimumHeight-$taskFrameHeight
+ }
  [void][LoikkaWindowCheck]::GetClientRect($taskHandle,[ref]$taskRect)
  if($taskRect.Right -ne $taskExpectedMinimumWidth-$taskFrameWidth -or $taskRect.Bottom -ne $taskExpectedMinimumHeight-$taskFrameHeight){throw 'Minimum client area does not match the monitor-clamped minimum.'}
  Receipt 'UI-02-current-DPI-initial-minimum' ([ordered]@{dpi=$taskDpi;scale=$taskScale;initialClient=$taskInitial;workArea=@($taskWork.X,$taskWork.Y,$taskWork.Width,$taskWork.Height);nonClientFrame=@($taskFrameWidth,$taskFrameHeight);minimumTrack=@($taskMin.MinTrack.X,$taskMin.MinTrack.Y);minimumClient=@($taskRect.Right,$taskRect.Bottom);initialSizeScope='1200x800 effective initial and 800x600 minimum client size, each clamped to the actual monitor work area including the nonclient frame.';otherDpiOrTextScaleTested=$false})
@@ -91,7 +95,7 @@ try {
  $null=Wait-Check { Find-Id 'PageAthletes' }
  (Find-Id 'NavAthletes').SetFocus(); Send-OwnKeys '^u'
  $taskFirst=Wait-Check { Find-Id 'AthleteFirstName' }
- $taskSave=Wait-Check { $taskSaveButton=Find-Id 'PrimaryButton'; if($taskSaveButton -and -not $taskSaveButton.Current.IsOffscreen -and $taskSaveButton.Current.IsEnabled){$taskSaveButton} }
+ $null=Wait-Check { $taskSaveButton=Find-Id 'DialogSave'; if(-not $taskSaveButton){$taskSaveButton=Find-Id 'PrimaryButton'}; if($taskSaveButton -and -not $taskSaveButton.Current.IsOffscreen -and $taskSaveButton.Current.IsEnabled){$taskSaveButton} }
  $taskFirst.SetFocus(); Send-OwnKeys '12345678'; Send-OwnKeys '^u'
  $taskValue=$taskFirst.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
  if($taskValue -ne '12345678' -or -not(Find-Id 'PageAthletes')){throw 'Typing triggered navigation or lost form data.'}
@@ -108,7 +112,8 @@ try {
 finally {
  if($taskProcess -and -not $taskProcess.HasExited) { $taskProcess.Refresh(); [void]$taskProcess.CloseMainWindow(); if(-not $taskProcess.WaitForExit(10000)){Stop-Process -Id $taskProcess.Id -Force; $taskProcess.WaitForExit()} }
  [void][LoikkaWindowCheck]::SetThreadDpiAwarenessContext($taskDpiContext)
- [ordered]@{executable=$Executable;dllSha256=(Get-FileHash (Join-Path (Split-Path $Executable) 'Loikka.App.dll')).Hash;priSha256=(Get-FileHash (Join-Path (Split-Path $Executable) 'Loikka.App.pri')).Hash;os=[Environment]::OSVersion.VersionString;textScaleFactor=([Windows.UI.ViewManagement.UISettings,Windows.UI.ViewManagement,ContentType=WindowsRuntime]::new()).TextScaleFactor;dataRoot=$DataRoot;ownedPid=$taskProcess.Id;processExited=$taskProcess.HasExited;failure=$taskFailure;cases=$taskCases.ToArray()} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $EvidenceRoot 'receipt.json') -Encoding utf8
+ $settingsType = [type]'Windows.UI.ViewManagement.UISettings,Windows.UI.ViewManagement,ContentType=WindowsRuntime'
+ [ordered]@{executable=$Executable;dllSha256=(Get-FileHash (Join-Path (Split-Path $Executable) 'Loikka.App.dll')).Hash;priSha256=(Get-FileHash (Join-Path (Split-Path $Executable) 'Loikka.App.pri')).Hash;os=[Environment]::OSVersion.VersionString;textScaleFactor=($settingsType::new()).TextScaleFactor;dataRoot=$DataRoot;ownedPid=$taskProcess.Id;processExited=$taskProcess.HasExited;failure=$taskFailure;cases=$taskCases.ToArray()} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $EvidenceRoot 'receipt.json') -Encoding utf8
  Get-Content -LiteralPath (Join-Path $EvidenceRoot 'receipt.json')
 }
 if($taskFailure){throw $taskFailure}

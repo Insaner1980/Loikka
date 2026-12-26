@@ -5,7 +5,7 @@ public sealed record StoredTokens(string AccessToken, string RefreshToken, DateT
 {
     public override string ToString() => "StoredTokens (protected)";
 }
-public sealed record AuthStatus(bool IsAuthenticated, string? UserEmail, DateTimeOffset? ExpiresAt);
+public sealed record AuthStatus(bool IsAuthenticated, string? UserEmail);
 public sealed record OAuthClientConfiguration(string ClientId, string? ClientSecret)
 {
     public static OAuthClientConfiguration LoadFromDeploymentDirectory(string appBase)
@@ -13,6 +13,8 @@ public sealed record OAuthClientConfiguration(string ClientId, string? ClientSec
         if (!Path.IsPathFullyQualified(appBase)) throw new ArgumentException("An absolute deployment directory is required.");
         var path = Path.Combine(appBase, "oauth-client.json");
         if (!File.Exists(path)) throw new FileNotFoundException("Google-kirjautumisen oauth-client.json puuttuu sovelluskansiosta.", path);
+        // The app passes its own deployment directory, and the file name is fixed.
+        // nosemgrep: csharp.lang.security.filesystem.unsafe-path-combine.unsafe-path-combine
         using var document = JsonDocument.Parse(File.ReadAllText(path));
         var installed = document.RootElement.GetProperty("installed");
         var id = installed.GetProperty("client_id").GetString();
@@ -27,8 +29,8 @@ public interface ITokenStore
     Task DeleteAsync(CancellationToken token = default);
 }
 public sealed record DriveBackup(string Id, string Name, string? CreatedAt, long? SizeBytes);
-public sealed record CloudPhoto(string Id, string Name, string Folder, string RelativePath, long? SizeBytes, string? CreatedAt, string? Sha256 = null);
-public sealed record LocalPhoto(string Path, string Name, string Folder, string RelativePath, long SizeBytes);
+public sealed record CloudPhoto(string Id, string Folder, string RelativePath, long? SizeBytes, string? CreatedAt, string? Sha256 = null);
+public sealed record LocalPhoto(string Path, string Name, string Folder, string RelativePath);
 public sealed record DriveSelection(bool IncludeDatabase, bool IncludeProfilePhotos, bool IncludeGalleryPhotos, IReadOnlyList<string>? SelectedPhotoIds = null);
 public sealed record DriveTransferReport(int ItemsTransferred, string? BackupId, IReadOnlyList<string> Warnings, string? RetainedRoot = null);
 public class DriveException : IOException

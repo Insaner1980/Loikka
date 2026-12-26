@@ -1,7 +1,6 @@
 using Loikka.Infrastructure.Database;
 using Loikka.Infrastructure.Migration;
 using Microsoft.Data.Sqlite;
-using System.Security.Cryptography;
 
 namespace Loikka.Tests.Migration;
 
@@ -12,20 +11,14 @@ public sealed class HistoricalSchemaTests
     [TestInitialize]
     public void Setup()
     {
-        root = Path.Combine(Path.GetTempPath(), "Loikka-historical-test-" + Guid.NewGuid());
+        root = TestData.NewRoot();
         source = Path.Combine(root, "source");
         destination = Path.Combine(root, "native");
         Directory.CreateDirectory(source);
     }
 
     [TestCleanup]
-    public void Cleanup()
-    {
-        if (Directory.Exists(root))
-        {
-            Directory.Delete(root, true);
-        }
-    }
+    public void Cleanup() => TestData.Delete(root);
 
     private async Task FixtureAsync(int version, bool newInstall = false)
     {
@@ -45,7 +38,6 @@ public sealed class HistoricalSchemaTests
         await cmd.ExecuteNonQueryAsync(TestContext.CancellationToken);
     }
 
-    private static string Hash(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
     [TestMethod]
     [DataRow(17, false)]
     [DataRow(18, false)]
@@ -56,12 +48,12 @@ public sealed class HistoricalSchemaTests
     public async Task ReplayedSupportedPrefixNormalizesWithoutChangingHistoryRowsFlagsOrUnknownData(int version, bool newInstall)
     {
         await FixtureAsync(version, newInstall);
-        var before = Hash(Path.Combine(source, "loikka.db"));
+        var before = TestData.Hash(Path.Combine(source, "loikka.db"));
         await LegacyMigrationService.MigrateAsync(source, destination);
-        Assert.AreEqual(before, Hash(Path.Combine(source, "loikka.db")));
+        Assert.AreEqual(before, TestData.Hash(Path.Combine(source, "loikka.db")));
         var db = new LocalDatabase(destination);
         await db.InitializeAsync();
-        Assert.HasCount(54, await db.GetDisciplinesAsync());
+        Assert.HasCount(63, await db.GetDisciplinesAsync());
         var result = (await db.GetResultsAsync()).Single();
         Assert.AreEqual(101L, result.Id);
         Assert.IsFalse(result.IsPersonalBest);
@@ -93,10 +85,10 @@ public sealed class HistoricalSchemaTests
     public async Task PreReseedCatalogIdentityConflictsRejectWithoutModifyingSourceOrDestination(int version)
     {
         await FixtureAsync(version);
-        var before = Hash(Path.Combine(source, "loikka.db"));
+        var before = TestData.Hash(Path.Combine(source, "loikka.db"));
         var error = await Assert.ThrowsExactlyAsync<InvalidDataException>(() => LegacyMigrationService.MigrateAsync(source, destination));
         Assert.Contains("catalog", error.Message);
-        Assert.AreEqual(before, Hash(Path.Combine(source, "loikka.db")));
+        Assert.AreEqual(before, TestData.Hash(Path.Combine(source, "loikka.db")));
         Assert.IsFalse(Directory.Exists(destination));
         Assert.IsFalse(Directory.Exists(destination + ".migration-stage"));
     }
@@ -105,18 +97,12 @@ public sealed class HistoricalSchemaTests
     public async Task SupportedVersionWithConflictingCanonicalIdRejectsBeforeStaging()
     {
         await FixtureAsync(17);
-        await using (var c = new SqliteConnection($"Data Source={Path.Combine(source, "loikka.db")};Pooling=False"))
-        {
-            await c.OpenAsync(TestContext.CancellationToken);
-            await using var cmd = c.CreateCommand();
-            cmd.CommandText = "UPDATE disciplines SET name='Custom collision' WHERE id=22";
-            await cmd.ExecuteNonQueryAsync(TestContext.CancellationToken);
-        }
+        await TestData.SqlAsync(Path.Combine(source, "loikka.db"), "UPDATE disciplines SET name='Custom collision' WHERE id=22", TestContext.CancellationToken);
 
-        var before = Hash(Path.Combine(source, "loikka.db"));
+        var before = TestData.Hash(Path.Combine(source, "loikka.db"));
         var error = await Assert.ThrowsExactlyAsync<InvalidDataException>(() => LegacyMigrationService.MigrateAsync(source, destination));
         Assert.Contains("collision", error.Message);
-        Assert.AreEqual(before, Hash(Path.Combine(source, "loikka.db")));
+        Assert.AreEqual(before, TestData.Hash(Path.Combine(source, "loikka.db")));
         Assert.IsFalse(Directory.Exists(destination + ".migration-stage"));
     }
 
@@ -124,18 +110,12 @@ public sealed class HistoricalSchemaTests
     public async Task SupportedVersionWithStructuralPartialTableRejectsBeforeStaging()
     {
         await FixtureAsync(19);
-        await using (var c = new SqliteConnection($"Data Source={Path.Combine(source, "loikka.db")};Pooling=False"))
-        {
-            await c.OpenAsync(TestContext.CancellationToken);
-            await using var cmd = c.CreateCommand();
-            cmd.CommandText = "ALTER TABLE results RENAME TO results_new";
-            await cmd.ExecuteNonQueryAsync(TestContext.CancellationToken);
-        }
+        await TestData.SqlAsync(Path.Combine(source, "loikka.db"), "ALTER TABLE results RENAME TO results_new", TestContext.CancellationToken);
 
-        var before = Hash(Path.Combine(source, "loikka.db"));
+        var before = TestData.Hash(Path.Combine(source, "loikka.db"));
         var error = await Assert.ThrowsExactlyAsync<InvalidDataException>(() => LegacyMigrationService.MigrateAsync(source, destination));
         Assert.Contains("Partial", error.Message);
-        Assert.AreEqual(before, Hash(Path.Combine(source, "loikka.db")));
+        Assert.AreEqual(before, TestData.Hash(Path.Combine(source, "loikka.db")));
         Assert.IsFalse(Directory.Exists(destination + ".migration-stage"));
     }
 

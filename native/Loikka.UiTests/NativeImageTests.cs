@@ -22,7 +22,8 @@ public sealed class NativeImageTests
         var temporary = Path.Combine(Path.GetTempPath(), "Loikka-codec-" + Guid.NewGuid().ToString("N") + ".png");
         try
         {
-            var info = await NativeImageCodec.CreateThumbnail(original, temporary);
+            var info = await NativeImageCodec.DecodeAsync(original, temporary);
+            Assert.AreEqual(info, await NativeImageCodec.DecodeAsync(original));
             Assert.AreEqual(width, info.Width);
             Assert.AreEqual(height, info.Height);
             Assert.AreEqual(frames, info.Frames);
@@ -62,7 +63,8 @@ public sealed class NativeImageTests
         await File.WriteAllBytesAsync(original, [1, 2, 3, 4], TestContext.CancellationToken);
         try
         {
-            await Assert.ThrowsExactlyAsync<InvalidDataException>(() => NativeImageCodec.CreateThumbnail(original, thumbnail));
+            await Assert.ThrowsExactlyAsync<InvalidDataException>(() => NativeImageCodec.DecodeAsync(original));
+            await Assert.ThrowsExactlyAsync<InvalidDataException>(() => NativeImageCodec.DecodeAsync(original, thumbnail));
             Assert.AreSequenceEqual(new byte[] { 1, 2, 3, 4 }, await File.ReadAllBytesAsync(original, TestContext.CancellationToken));
             Assert.IsFalse(File.Exists(thumbnail));
         }

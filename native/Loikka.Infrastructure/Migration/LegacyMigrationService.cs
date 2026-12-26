@@ -48,7 +48,6 @@ public static class LegacyMigrationService
         source.BackupDatabase(normalized);
         var sourceSchemaVersion = await HistoricalSchemaNormalizer.NormalizeAsync(normalized);
         await RejectForeignKeyFailuresAsync(source);
-        // An immediate writer reservation prevents concurrent legacy database writes for the snapshot/copy interval.
         // Read-only mode cannot reserve a writer lock. The source data_version detects concurrent commits instead.
         var version = await ScalarAsync(source, "PRAGMA data_version");
         var report = new MigrationReport
@@ -87,46 +86,13 @@ public static class LegacyMigrationService
         {
             await native.OpenAsync();
             await HistoricalSchemaNormalizer.NormalizeAsync(native);
-            await LocalDatabase.VerifySchemaAsync(native);
-#pragma warning disable S6966 // Microsoft.Data.Sqlite async transaction APIs execute synchronously (learn.microsoft.com/dotnet/standard/data/sqlite/async).
-            using var tx = native.BeginTransaction();
-#pragma warning restore S6966
-            var athleteTriggers = new List<(string Name, string Sql)>();
-            await using (var triggers = native.CreateCommand())
+            await LocalDatabase.RemapMediaAsync(native, suspendPhotoTriggers: false, (table, column, id, path) =>
             {
-                triggers.Transaction = tx;
-                triggers.CommandText = "SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name='athletes'";
-                await using var r = await triggers.ExecuteReaderAsync();
-                while (await r.ReadAsync())
-                {
-                    athleteTriggers.Add((r.GetString(0), r.GetString(1)));
-                }
-            }
-
-            foreach (var trigger in athleteTriggers)
-            {
-                await using var cmd = native.CreateCommand();
-                cmd.Transaction = tx;
-#pragma warning disable S2077 // SQLite trigger names come from sqlite_master and are quoted with embedded quotes escaped.
-                cmd.CommandText = "DROP TRIGGER " + Quote(trigger.Name);
-#pragma warning restore S2077
-                await cmd.ExecuteNonQueryAsync();
-            }
-
-            await RemapAsync(native, tx, "athletes", "photo_path", sourceRoot, report);
-            foreach (var trigger in athleteTriggers)
-            {
-                await using var cmd = native.CreateCommand();
-                cmd.Transaction = tx;
-                cmd.CommandText = trigger.Sql;
-                await cmd.ExecuteNonQueryAsync();
-            }
-
-            await RemapAsync(native, tx, PhotosKey, "file_path", sourceRoot, report);
-            await RemapAsync(native, tx, PhotosKey, "thumbnail_path", sourceRoot, report);
-#pragma warning disable S6966 // Microsoft.Data.Sqlite async transaction APIs execute synchronously (learn.microsoft.com/dotnet/standard/data/sqlite/async).
-            tx.Commit();
-#pragma warning restore S6966
+                var key = Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(sourceRoot, path));
+                if (report.PathMap.TryGetValue(key, out var relative)) return relative;
+                report.Exceptions.Add($"Unresolved media reference retained: {table}.{column} row {id}: {path}");
+                return null;
+            });
             await RejectForeignKeyFailuresAsync(native);
             // Compare every row/column of every table, including sqlite_sequence and dormant/unknown tables.
             var expected = await FingerprintsAsync(normalized, report.PathMap, sourceRoot);
@@ -184,11 +150,11 @@ public static class LegacyMigrationService
 
     private static bool IsInside(string root, string path) => Path.GetFullPath(path).StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     private static SqliteConnection Open(string path, SqliteOpenMode mode) => new(new SqliteConnectionStringBuilder { DataSource = path, Mode = mode, Pooling = false, ForeignKeys = true }.ToString());
-    // Both callers pass the literal PRAGMA data_version statement.
-    // nosemgrep: csharp.lang.security.sqli.csharp-sqli.csharp-sqli
     private static async Task<long> ScalarAsync(SqliteConnection c, string sql)
     {
         await using var cmd = c.CreateCommand();
+        // Both callers pass the literal PRAGMA data_version statement.
+        // nosemgrep: csharp.lang.security.sqli.csharp-sqli.csharp-sqli
         cmd.CommandText = sql;
         return Convert.ToInt64(await cmd.ExecuteScalarAsync());
     }
@@ -202,13 +168,7 @@ public static class LegacyMigrationService
 
     private static IEnumerable<string> EnumerateMedia(string root)
     {
-        foreach (var folder in new[]
-        {
-            PhotosKey,
-            "profile_photos"
-        }
-
-        )
+        foreach (var folder in new[] { PhotosKey, "profile_photos" })
         {
             var path = Path.Combine(root, folder);
             if (!Directory.Exists(path))
@@ -292,47 +252,6 @@ public static class LegacyMigrationService
         }
     }
 
-    private static async Task RemapAsync(SqliteConnection c, SqliteTransaction tx, string table, string column, string sourceRoot, MigrationReport report)
-    {
-        var rows = new List<(long, string)>();
-        await using (var query = c.CreateCommand())
-        // The three private call sites pass literal table and column names.
-        // nosemgrep: csharp.lang.security.sqli.csharp-sqli.csharp-sqli
-        {
-            query.Transaction = tx;
-#pragma warning disable S2077 // Table and column identifiers come only from the three fixed media field mappings; values are parameters.
-            query.CommandText = $"SELECT id,{column} FROM {table} WHERE {column} IS NOT NULL";
-#pragma warning restore S2077
-            await using var r = await query.ExecuteReaderAsync();
-            while (await r.ReadAsync())
-            {
-                rows.Add((r.GetInt64(0), r.GetString(1)));
-            }
-        }
-
-        foreach (var (id, path) in rows)
-        {
-            var key = Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(sourceRoot, path));
-            if (report.PathMap.TryGetValue(key, out var relative))
-            // Table/column names are code literals; path and id values are bound parameters.
-            // nosemgrep: csharp.lang.security.sqli.csharp-sqli.csharp-sqli
-            {
-                await using var cmd = c.CreateCommand();
-                cmd.Transaction = tx;
-#pragma warning disable S2077 // Table and column identifiers come only from the three fixed media field mappings; values are parameters.
-                cmd.CommandText = $"UPDATE {table} SET {column}=$path WHERE id=$id";
-#pragma warning restore S2077
-                cmd.Parameters.AddWithValue("$path", relative);
-                cmd.Parameters.AddWithValue("$id", id);
-                await cmd.ExecuteNonQueryAsync();
-            }
-            else
-            {
-                report.Exceptions.Add($"Unresolved media reference retained: {table}.{column} row {id}: {path}");
-            }
-        }
-    }
-
     private static async Task<MigrationReport?> ReadReportAsync(string root)
     {
         var path = Path.Combine(root, "migration-report.json");
@@ -381,14 +300,7 @@ public static class LegacyMigrationService
 
         var values = root.GetProperty("values");
         var imported = new Dictionary<string, JsonElement>();
-        foreach (var key in new[]
-        {
-            "loikka-celebrated-goals",
-            "loikka-backups-expanded",
-            "autoSyncEnabled"
-        }
-
-        )
+        foreach (var key in new[] { "loikka-celebrated-goals", "loikka-backups-expanded", "autoSyncEnabled" })
         {
             if (!values.TryGetProperty(key, out var item) || item.ValueKind == JsonValueKind.Null)
             {

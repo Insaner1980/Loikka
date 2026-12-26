@@ -19,6 +19,7 @@ public sealed partial class PhotoViewer : UserControl
         HorizontalAlignment = HorizontalAlignment.Center,
         VerticalAlignment = VerticalAlignment.Center
     };
+    private readonly TextBlock failure = Ui.Text("Kuvaa ei voitu avata. Alkuperäinen tiedosto voi puuttua tai Windowsin kuvatuki ei tunne muotoa.");
     private readonly TextBlock caption = Ui.Text("");
     private readonly NumberBox position = new()
     {
@@ -43,7 +44,7 @@ public sealed partial class PhotoViewer : UserControl
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(caption, "ViewerCaption");
         var grid = new Grid
         {
-            Background = (Brush)Application.Current.Resources["SolidBackgroundFillColorBaseBrush"],
+            Style = (Style)Application.Current.Resources["ViewerSurface"],
             Padding = new Thickness(24),
             RowSpacing = 12
         };
@@ -86,6 +87,11 @@ public sealed partial class PhotoViewer : UserControl
         grid.Children.Add(commands);
         Grid.SetRow(image, 1);
         grid.Children.Add(image);
+        failure.MaxWidth = 420;
+        failure.TextAlignment = TextAlignment.Center;
+        failure.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetRow(failure, 1);
+        grid.Children.Add(failure);
         Grid.SetRow(caption, 2);
         grid.Children.Add(caption);
         Content = grid;
@@ -97,7 +103,8 @@ public sealed partial class PhotoViewer : UserControl
                 Draw();
             }
         };
-        image.ImageFailed += (_, _) => caption.Text += "\nKuvaa ei voitu avata. Alkuperäinen tiedosto voi puuttua tai Windowsin kuvatuki ei tunne muotoa.";
+        image.ImageFailed += (_, _) => failure.Visibility = Visibility.Visible;
+        image.ImageOpened += (_, _) => failure.Visibility = Visibility.Collapsed;
         KeyDown += (_, args) =>
         {
             if (args.Key == VirtualKey.Escape)
@@ -125,14 +132,15 @@ public sealed partial class PhotoViewer : UserControl
 
     private void Draw()
     {
+        failure.Visibility = Visibility.Collapsed;
         drawing = true;
         try
         {
             var photo = photos[index];
             position.Maximum = photos.Count;
             position.Value = index + 1;
-            caption.Text = $"{index + 1} / {photos.Count} · {photo.EventName ?? photo.OriginalName}";
-            image.Source = new BitmapImage(new Uri(new NativeFiles(session).ImageUri(photo.FilePath)!));
+            caption.Text = $"{photo.EventName ?? photo.OriginalName} ({index + 1} / {photos.Count})";
+            image.Source = new BitmapImage(new NativeFiles(session).ImageUri(photo.FilePath)!);
         }
         catch (Exception error)
         {
@@ -147,22 +155,26 @@ public sealed partial class PhotoViewer : UserControl
 
     private async Task DeletePhoto(Action close)
     {
-        if (!await session.Confirm("Poista kuva?", "Kuva poistetaan Loikan omasta kirjastosta."))
+        // The slideshow can move to another photo during the confirmation.
+        var photo = photos[index];
+        if (!await session.Confirm("Poista kuva?", "Kuvan galleriatiedot poistetaan. Kuva- ja pikkukuvatiedostot voidaan poistaa Loikan kuvakansioista, jos niitä ei käytetä muissa kuvissa tai profiileissa. Ulkopuoliset alkuperäistiedostot säilyvät."))
         {
             return;
         }
 
         try
         {
-            await new NativeFiles(session).DeletePhoto(this.photos[index]);
-            this.photos.RemoveAt(index);
-            if (this.photos.Count == 0)
+            await new NativeFiles(session).DeletePhotos([photo]);
+            int removed = photos.IndexOf(photo);
+            photos.RemoveAt(removed);
+            if (removed < index) index--;
+            if (photos.Count == 0)
             {
                 close();
             }
             else
             {
-                index = Math.Min(index, this.photos.Count - 1);
+                index = Math.Min(index, photos.Count - 1);
                 Draw();
             }
         }

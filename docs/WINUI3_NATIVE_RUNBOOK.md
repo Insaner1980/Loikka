@@ -29,7 +29,7 @@ dotnet publish native/Loikka.App/Loikka.App.csproj -c Release -r win-x64 -p:Plat
 
 NSIS-polku on esimerkki: anna oman NSIS-kääntäjäsi polku. `-ValidateOnly` tarkistaa julkaisutiedostot, mutta ei luo eikä asenna pakettia. Rakennusskripti tarkistaa ajonaikaiset pääkomponentit, torjuu kehityssymbolit ja tunnetut yksityiset tiedostot sekä kirjoittaa tiedostokohtaisen SHA-256-manifestin.
 
-Asennin asentaa nykyiselle käyttäjälle hakemistoon `%LOCALAPPDATA%\Programs\Loikka.Native.Beta`. Asennuksenpoisto säilyttää käyttäjän tietohakemiston ja varmuuskopiot. Asennuspaketin tarkistukset on ajettava uudelleen, kun paketti rakennetaan; lähdekoodin testit eivät varmista uuden asennuspaketin toimintaa.
+Asennin asentaa nykyiselle käyttäjälle hakemistoon `%LOCALAPPDATA%\Programs\Loikka.Native.Beta`. Käyttäjälle sovelluksen nimi on Loikka; hakemistojen ja rekisteriavainten sisäinen tunnus on säilytetty, jotta päivitys löytää aiemman asennuksen ja tiedot. Sovellus poistetaan Windowsin asetuksista. Asennuksenpoisto säilyttää käyttäjän tietohakemiston ja varmuuskopiot. Asennuspaketin tarkistukset on ajettava uudelleen, kun paketti rakennetaan; lähdekoodin testit eivät varmista uuden asennuspaketin toimintaa.
 
 ## Tiedot ja Google Drive
 

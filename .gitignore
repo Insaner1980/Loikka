@@ -30,6 +30,7 @@ NUL
 
 # Sensitive credentials
 google-credentials.json
+/.wrangler/
 
 # Native builds and isolated verification data
 **/bin/

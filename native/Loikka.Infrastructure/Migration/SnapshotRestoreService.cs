@@ -1,4 +1,4 @@
-using Loikka.Infrastructure.Database;
+﻿using Loikka.Infrastructure.Database;
 using Microsoft.Data.Sqlite;
 using System.Text.Json;
 
@@ -7,11 +7,9 @@ namespace Loikka.Infrastructure.Migration;
 public sealed class SnapshotRestoreService
 {
     private sealed record RestoreJournal(string ActiveRoot, string StagedRoot, string RetainedRoot, string State);
-    public static async Task<string> RestoreSnapshotAsync(string stagedRoot, string activeRoot, Func<Task> releaseHandles, Func<Task> reopenHandles, CancellationToken cancellationToken = default)
+    public static async Task<string> RestoreSnapshotAsync(string stagedRoot, string activeRoot, Func<Task>? releaseHandles = null, Func<Task>? reopenHandles = null, bool pauseSync = false, CancellationToken cancellationToken = default)
     {
-        ValidateRoots(stagedRoot, activeRoot);
-        stagedRoot = Path.GetFullPath(stagedRoot);
-        activeRoot = Path.GetFullPath(activeRoot);
+        (stagedRoot, activeRoot) = ValidateRoots(stagedRoot, activeRoot);
         if (!Directory.Exists(activeRoot))
         {
             throw new DirectoryNotFoundException("The active data root is missing.");
@@ -25,25 +23,22 @@ public sealed class SnapshotRestoreService
 
         await ValidateStagedAsync(stagedRoot);
         cancellationToken.ThrowIfCancellationRequested();
+        // The device identity belongs to the active installation, never to the imported data.
+        var owner = Path.Combine(activeRoot, JournalSync.OwnerFile);
+        var linked = File.Exists(owner);
+        if (linked) File.Copy(owner, Path.Combine(stagedRoot, JournalSync.OwnerFile), true);
+        if ((pauseSync && linked) || File.Exists(Path.Combine(activeRoot, JournalSync.PauseFile)))
+            await File.WriteAllTextAsync(Path.GetFullPath(JournalSync.PauseFile, stagedRoot), "", cancellationToken);
+
         var retained = activeRoot + ".rollback-" + Guid.NewGuid().ToString("N");
         var journal = new RestoreJournal(activeRoot, stagedRoot, retained, "prepared");
         await WriteJournalAsync(journalPath, journal);
-        await releaseHandles();
+        if (releaseHandles is not null) await releaseHandles();
         try
         {
             Directory.Move(activeRoot, retained);
             await WriteJournalAsync(journalPath, journal with { State = "previous-retained" });
-            try
-            {
-                Directory.Move(stagedRoot, activeRoot);
-            }
-            catch
-            {
-                Directory.Move(retained, activeRoot);
-                File.Delete(journalPath);
-                throw;
-            }
-
+            Directory.Move(stagedRoot, activeRoot);
             await WriteJournalAsync(journalPath, journal with { State = "activated" });
         }
         catch
@@ -51,6 +46,11 @@ public sealed class SnapshotRestoreService
             if (!Directory.Exists(activeRoot) && Directory.Exists(retained))
             {
                 Directory.Move(retained, activeRoot);
+            }
+
+            // Without a retained root the active one is the original, so there is nothing to recover.
+            if (!Directory.Exists(retained))
+            {
                 File.Delete(journalPath);
             }
 
@@ -58,21 +58,21 @@ public sealed class SnapshotRestoreService
         }
         finally
         {
-            await reopenHandles();
+            if (reopenHandles is not null) await reopenHandles();
         }
 
         File.Delete(journalPath);
         return retained;
     }
 
-    public static async Task<string?> RecoverAsync(string activeRoot, Func<Task> releaseHandles, Func<Task> reopenHandles)
+    public static async Task<string?> RecoverAsync(string activeRoot)
     {
         if (!Path.IsPathFullyQualified(activeRoot))
         {
             throw new ArgumentException("An absolute active data root is required.");
         }
 
-        activeRoot = Path.GetFullPath(activeRoot);
+        activeRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(activeRoot));
         var journalPath = activeRoot + ".restore-journal.json";
         if (!File.Exists(journalPath))
         {
@@ -86,32 +86,24 @@ public sealed class SnapshotRestoreService
             throw new InvalidDataException("Restore journal paths do not match this data root.");
         }
 
-        await releaseHandles();
-        try
+        if (!Directory.Exists(activeRoot))
         {
-            if (!Directory.Exists(activeRoot))
+            if (!Directory.Exists(journal.RetainedRoot))
             {
-                if (!Directory.Exists(journal.RetainedRoot))
-                {
-                    throw new InvalidDataException("Restore recovery cannot locate the previously active data root.");
-                }
-
-                Directory.Move(journal.RetainedRoot, activeRoot);
-                File.Delete(journalPath);
-                return null;
+                throw new InvalidDataException("Restore recovery cannot locate the previously active data root.");
             }
 
-            await ValidateStagedAsync(activeRoot);
+            Directory.Move(journal.RetainedRoot, activeRoot);
             File.Delete(journalPath);
-            return Directory.Exists(journal.RetainedRoot) ? journal.RetainedRoot : null;
+            return null;
         }
-        finally
-        {
-            await reopenHandles();
-        }
+
+        await ValidateStagedAsync(activeRoot);
+        File.Delete(journalPath);
+        return Directory.Exists(journal.RetainedRoot) ? journal.RetainedRoot : null;
     }
 
-    private static void ValidateRoots(string stage, string active)
+    private static (string Stage, string Active) ValidateRoots(string stage, string active)
     {
         if (!Path.IsPathFullyQualified(stage) || !Path.IsPathFullyQualified(active))
         {
@@ -129,6 +121,8 @@ public sealed class SnapshotRestoreService
         {
             throw new InvalidOperationException("Staging must not contain the active session lock.");
         }
+
+        return (stage, active);
     }
 
     private static async Task ValidateStagedAsync(string root)
@@ -142,13 +136,6 @@ public sealed class SnapshotRestoreService
         await using var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = file, Mode = SqliteOpenMode.ReadOnly, Pooling = false, ForeignKeys = true }.ToString());
         await c.OpenAsync();
         await LocalDatabase.VerifySchemaAsync(c);
-        await using var cmd = c.CreateCommand();
-        cmd.CommandText = "PRAGMA foreign_key_check";
-        await using var reader = await cmd.ExecuteReaderAsync();
-        if (await reader.ReadAsync())
-        {
-            throw new InvalidDataException($"Staged database has a foreign-key failure in {reader.GetString(0)} row {reader.GetValue(1)}.");
-        }
     }
 
     private static async Task WriteJournalAsync(string path, RestoreJournal journal)

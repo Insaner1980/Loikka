@@ -28,8 +28,14 @@ public static class ResultFormatter
         return discipline.Unit == "time" ? Time(value) : Distance(value, discipline.Id == 54);
     }
 
-    public static string Result(Result result, Discipline discipline) =>
-        result.Status is not null and not "" and not "valid" ? Status(result.Status) : Value(result.Value, discipline);
+    public static string Change(Discipline discipline, double change)
+    {
+        var magnitude = Math.Abs(change);
+        if (discipline.Unit == "time") return magnitude.ToString("F2", CultureInfo.GetCultureInfo("fi-FI")) + " s";
+        if (discipline.Category == "combined") return Math.Round(magnitude).ToString(Invariant) + " p";
+        if (discipline.Id == 54) return Distance(magnitude, wholeMeters: true);
+        return Math.Round(magnitude * 100).ToString(Invariant) + " cm";
+    }
 
     public static string Status(string? status) => status switch
     {
@@ -41,8 +47,4 @@ public static class ResultFormatter
         "dq" => "DQ - Hylätty",
         _ => status.ToUpperInvariant()
     };
-
-    public static string Date(string value) =>
-        DateOnly.TryParseExact(value, "yyyy-MM-dd", Invariant, DateTimeStyles.None, out var date)
-            ? date.ToString("d.M.yyyy", Invariant) : "";
 }

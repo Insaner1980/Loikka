@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
+    <Compile Include="..\Loikka.App\Services\AppSession.Operations.cs" Link="Services\AppSession.Operations.cs" />
     <ProjectReference Include="..\Loikka.Core\Loikka.Core.csproj" />
     <ProjectReference Include="..\Loikka.Infrastructure\Loikka.Infrastructure.csproj" />
     <Content Include="Fixtures\**\*" CopyToOutputDirectory="PreserveNewest" />

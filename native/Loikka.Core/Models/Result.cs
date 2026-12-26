@@ -23,7 +23,7 @@ public sealed record Result
     public double? Wind { get; set; }
     public string? Status { get; set; }
     public double? EquipmentWeight { get; set; }
-    public int? HurdleHeight { get; set; }
+    public double? HurdleHeight { get; set; }
     public double? HurdleSpacing { get; set; }
     public string? SubResults { get; set; }
     public long? CombinedEventId { get; set; }

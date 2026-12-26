@@ -36,18 +36,23 @@ $script:ArtifactIdentity = @(foreach ($artifactName in $artifactNames) {
     }
 })
 
+function New-Condition([string]$Property, $Value) {
+    $field = $Property + 'Property'
+    New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::$field, $Value)
+}
 function Find-Control([string]$Id) {
     if (-not $script:Window) { return $null }
-    $condition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $Id)
-    $found = $script:Window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
-    if ($found) { return $found }
-    # Observed WinUI ContentDialog template IDs; one dialog is active at a time.
     $templateIds = @{ DialogSave = 'PrimaryButton'; DialogCancel = 'CloseButton'; DialogDelete = 'SecondaryButton'; ConfirmAccept = 'PrimaryButton'; ConfirmCancel = 'CloseButton' }
+    $condition = New-Condition 'AutomationId' $Id
+    $found = $script:Window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    if ($found -and (-not $templateIds.ContainsKey($Id) -or -not $found.Current.IsOffscreen)) { return $found }
+    # Observed WinUI ContentDialog template IDs; one dialog is active at a time.
     if ($templateIds.ContainsKey($Id)) {
-        $condition = New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $templateIds[$Id])
-        return $script:Window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+        $templateNames = @{ DialogSave = @('Tallenna'); DialogCancel = @('Peruuta', 'Sulje'); DialogDelete = @('Poista'); ConfirmAccept = @('Vahvista'); ConfirmCancel = @('Peruuta') }
+        $condition = New-Condition 'AutomationId' ($templateIds[$Id])
+        return $script:Window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition) |
+            Where-Object { -not $_.Current.IsOffscreen -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $_.Current.Name -in $templateNames[$Id] } |
+            Select-Object -First 1
     }
 }
 function Wait-Until([scriptblock]$Probe, [string]$Description, [int]$Seconds = 20) {
@@ -62,8 +67,20 @@ function Wait-Until([scriptblock]$Probe, [string]$Description, [int]$Seconds = 2
 }
 function Wait-Control([string]$Id) { Wait-Until { Find-Control $Id } "native control $Id" }
 function Wait-Absent([string]$Id) { $null = Wait-Until { -not (Find-Control $Id) } "control $Id to disappear" }
+function Expand-Section([string]$Id) {
+    $section = Wait-Control $Id
+    $pattern = $section.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    if ($pattern.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) { $pattern.Expand() }
+}
 function Invoke-Control([string]$Id) {
-    $control = Wait-Control $Id
+    if ($Id -in @('EditAthlete','DeleteAthlete')) {
+        Invoke-Control 'MoreButton'
+        $control = Wait-Until { Owned-Elements | Where-Object { $_.Current.AutomationId -eq $Id -and -not $_.Current.IsOffscreen } | Select-Object -First 1 } "athlete menu command $Id"
+    } else {
+        if ($Id -in @('ExportJson','ImportJson')) { Expand-Section 'DataSettings' }
+        if ($Id -eq 'OpenHelp') { Expand-Section 'HelpSettings' }
+        $control = Wait-Control $Id
+    }
     $null = Wait-Until { $control.Current.IsEnabled } "enabled control $Id"
     [ordered]@{ requestedId = $Id; actualId = $control.Current.AutomationId; name = $control.Current.Name; offscreen = $control.Current.IsOffscreen; time = [datetime]::UtcNow.ToString('o') } |
         ConvertTo-Json -Compress | Add-Content -LiteralPath (Join-Path $EvidenceRoot 'invocations.jsonl') -Encoding utf8
@@ -80,17 +97,16 @@ function Text-Pattern([string]$Id) {
     $pattern = $null
     if ($control.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) { return $pattern }
     # Live UIA exposes AutoSuggestBox as Group with its value on a child Edit.
-    $condition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+    $condition = New-Condition 'ControlType' ([System.Windows.Automation.ControlType]::Edit)
     $textInput = $control.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
     if (-not $textInput) { throw "No editable value is exposed for $Id." }
     $textInput.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
 }
 function Select-Choice([string]$Id, [string]$Name) {
     $control = Wait-Control $Id
-    $control.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    $nameCondition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::NameProperty, $Name)
+    $dropDown = $control.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    $dropDown.Expand()
+    $nameCondition = New-Condition 'Name' $Name
     # Long native ComboBox lists virtualize entries beyond the visible popup.
     $container = $null
     $choice = if ($control.TryGetCurrentPattern([System.Windows.Automation.ItemContainerPattern]::Pattern, [ref]$container)) {
@@ -103,8 +119,12 @@ function Select-Choice([string]$Id, [string]$Name) {
         if ($choice.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scrollItem)) { $scrollItem.ScrollIntoView() }
     }
     # Realization/scroll can replace the provider; reacquire the live item.
-    $choice = Wait-Until { $script:Window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $nameCondition) |
-        Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::ListItem } | Select-Object -First 1 } "choice $Name in $Id"
+    $choice = Wait-Until {
+        # Losing the foreground closes a native dropdown before its item is selected.
+        if ($dropDown.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) { $dropDown.Expand() }
+        $script:Window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $nameCondition) |
+            Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::ListItem } | Select-Object -First 1
+    } "choice $Name in $Id"
     $choice.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     $collapse = $null
     if ($control.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$collapse)) { $collapse.Collapse() }
@@ -132,16 +152,14 @@ function Assert-Text([string]$Id, [string]$Expected) {
     $null = Wait-Until { (Control-Text $Id).Contains($Expected) } "$Id containing $Expected"
 }
 function Assert-WindowText([string]$Expected) {
-    $condition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::NameProperty, $Expected)
+    $condition = New-Condition 'Name' $Expected
     $null = Wait-Until { $script:Window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition) } "visible text $Expected"
 }
 function Open-Row([string]$Id) {
     (Wait-Control $Id).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 function Select-Tab([string]$Name) {
-    $nameCondition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::NameProperty, $Name)
+    $nameCondition = New-Condition 'Name' $Name
     $tab = Wait-Until {
         foreach ($candidate in $script:Window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $nameCondition)) {
             if ($candidate.Current.AutomationId -like 'Nav*') { continue }
@@ -153,8 +171,7 @@ function Select-Tab([string]$Name) {
     $null = Wait-Until { $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected } "selected tab $Name"
 }
 function Owned-Elements {
-    $condition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $script:AppProcess.Id)
+    $condition = New-Condition 'ProcessId' ($script:AppProcess.Id)
     foreach ($root in [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $condition)) {
         $root
         foreach ($child in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) { $child }
@@ -162,8 +179,7 @@ function Owned-Elements {
 }
 function Select-ListChoice([string]$ListId, [string]$Name) {
     $list = Wait-Control $ListId
-    $nameCondition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::NameProperty, $Name)
+    $nameCondition = New-Condition 'Name' $Name
     $choice = Wait-Until {
         foreach ($candidate in $list.FindAll([System.Windows.Automation.TreeScope]::Descendants, $nameCondition)) {
             $selection = $null
@@ -179,24 +195,11 @@ function Set-CalendarDate([datetime]$Target) {
         try { $pattern.SetValue($Target.ToString('d.M.yyyy', [Globalization.CultureInfo]::GetCultureInfo('fi-FI'))); return }
         catch { Write-Output ('Calendar ValuePattern rejected text; inspecting the native calendar: ' + $_.Exception.Message) }
     }
-    if (-not ('LoikkaUiTestFocus' -as [type])) { Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class LoikkaUiTestFocus {
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-}
-'@
-    }
-    $ownedHandle = [IntPtr]::new($script:Window.Current.NativeWindowHandle)
-    $null = [LoikkaUiTestFocus]::SetForegroundWindow($ownedHandle)
-    $null = Wait-Until { [LoikkaUiTestFocus]::GetForegroundWindow() -eq $ownedHandle } 'owned Loikka foreground for calendar flyout' 3
+    Foreground-OwnedApp
     Invoke-Control 'ResultDate'
     $calendar = Wait-Until { Owned-Elements | Where-Object { $_.Current.AutomationId -eq 'CalendarView' } | Select-Object -First 1 } 'owned native calendar flyout'
-    $headerCondition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'HeaderButton')
-    $weekdayCondition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'WeekDay1')
+    $headerCondition = New-Condition 'AutomationId' 'HeaderButton'
+    $weekdayCondition = New-Condition 'AutomationId' 'WeekDay1'
     $header = ($calendar.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $headerCondition).Current.Name -replace '\p{Cf}', '').ToLowerInvariant()
     $weekday = ($calendar.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $weekdayCondition).Current.Name -replace '\p{Cf}', '').ToLowerInvariant()
     $finnishMonth = $Target.ToString('MMMM', [Globalization.CultureInfo]::GetCultureInfo('fi-FI'))
@@ -205,8 +208,7 @@ public static class LoikkaUiTestFocus {
         Receipt 'CAL-01-picker-locale' "Owned calendar flyout header=$header; first weekday=$weekday."
         $script:CalendarLocaleVerified = $true
     }
-    $dayCondition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::NameProperty, $Target.Day.ToString())
+    $dayCondition = New-Condition 'Name' ($Target.Day.ToString())
     # Midmonth is deliberate: adjacent-month spillover cannot duplicate day14/15.
     $day = Wait-Until { $calendar.FindAll([System.Windows.Automation.TreeScope]::Descendants, $dayCondition) |
         Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::DataItem } | Select-Object -First 1 } "native calendar day $($Target.ToString('yyyy-MM-dd'))"
@@ -229,10 +231,8 @@ function Start-OwnedApp {
     $script:AppProcess = Start-Process -FilePath $Executable -ArgumentList '--data-root', ('"' + $DataRoot + '"') -PassThru
     $script:OwnedProcesses.Add($script:AppProcess.Id)
     $script:Window = Wait-Until {
-        $processCondition = New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $script:AppProcess.Id)
-        $titleCondition = New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::NameProperty, 'Loikka')
+        $processCondition = New-Condition 'ProcessId' ($script:AppProcess.Id)
+        $titleCondition = New-Condition 'Name' 'Loikka'
         $windowCondition = New-Object System.Windows.Automation.AndCondition($processCondition, $titleCondition)
         # Reacquire while startup replaces its initial UIA provider.
         [System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children, $windowCondition)
@@ -243,13 +243,11 @@ function Capture-Failure {
     if (-not $script:Window) { return }
     if ($script:PickerOpen) {
         Set-Content -LiteralPath (Join-Path $EvidenceRoot 'picker-boundary.txt') -Value 'OS picker is open. Its file listing is deliberately not captured.'
-        $dialogCondition = New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::NameProperty, 'Muokkaa urheilijaa')
+        $dialogCondition = New-Condition 'Name' 'Muokkaa urheilijaa'
         $dialog = $script:Window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $dialogCondition) |
             Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Window } | Select-Object -First 1
         if ($dialog) {
-            $textCondition = New-Object System.Windows.Automation.PropertyCondition(
-                [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+            $textCondition = New-Condition 'ControlType' ([System.Windows.Automation.ControlType]::Text)
             @($dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $textCondition) | ForEach-Object { $_.Current.Name }) |
                 ConvertTo-Json | Set-Content -LiteralPath (Join-Path $EvidenceRoot 'synthetic-athlete-form-text.json') -Encoding utf8
         }
@@ -281,12 +279,11 @@ public static class LoikkaPickerOwnership {
     }
     $handle = [IntPtr]::new($script:Window.Current.NativeWindowHandle)
     $null = [LoikkaPickerOwnership]::SetForegroundWindow($handle)
-    $null = Wait-Until { [LoikkaPickerOwnership]::GetForegroundWindow() -eq $handle } 'owned Loikka foreground for file picker' 3
+    $null = Wait-Until { [LoikkaPickerOwnership]::GetForegroundWindow() -eq $handle } 'owned Loikka foreground' 3
 }
 function Invoke-Name([string]$Name) {
-    if ($Name -eq 'Valitse profiilikuva') { Foreground-OwnedApp }
-    $nameCondition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::NameProperty, $Name)
+    if ($Name -eq 'Valitse profiilikuva (aiempi tiedosto säilyy)') { Foreground-OwnedApp }
+    $nameCondition = New-Condition 'Name' $Name
     $button = Wait-Until { $script:Window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $nameCondition) |
         Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button } | Select-Object -First 1 } "owned button $Name"
     $button.SetFocus()
@@ -311,8 +308,7 @@ function Pick-SyntheticFile([string]$FileName, [switch]$Cancel, [switch]$Evidenc
             if ($owned) {
                 $observed.Add([ordered]@{ class = $candidate.Current.ClassName; id = $candidate.Current.AutomationId; pid = $candidate.Current.ProcessId; hwnd = $candidate.Current.NativeWindowHandle })
                 $observed | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $EvidenceRoot 'owned-picker-window-metadata.json') -Encoding utf8
-                $fileCondition = New-Object System.Windows.Automation.PropertyCondition(
-                    [System.Windows.Automation.AutomationElement]::AutomationIdProperty, '1148')
+                $fileCondition = New-Condition 'AutomationId' '1148'
                 if ($candidate.Current.ClassName -eq '#32770' -or $candidate.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $fileCondition)) { return $candidate }
             }
         }
@@ -321,8 +317,7 @@ function Pick-SyntheticFile([string]$FileName, [switch]$Cancel, [switch]$Evidenc
         Where-Object { $_.Current.ControlType -in @([System.Windows.Automation.ControlType]::Edit,[System.Windows.Automation.ControlType]::Button,[System.Windows.Automation.ControlType]::ComboBox) } |
         ForEach-Object { [ordered]@{ id = $_.Current.AutomationId; type = $_.Current.ControlType.ProgrammaticName; class = $_.Current.ClassName } })
     $controlMetadata | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $EvidenceRoot 'picker-controls.json') -Encoding utf8
-    $cancelCondition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, '2')
+    $cancelCondition = New-Condition 'AutomationId' '2'
     $pickerHandle = [IntPtr]::new($picker.Current.NativeWindowHandle)
     if ($Cancel) {
         $cancelButton = $picker.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cancelCondition) |
@@ -354,20 +349,23 @@ function Set-ViewerPosition([int]$Position) {
     if ($control.TryGetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern, [ref]$range)) { $range.SetValue($Position) }
     else { Set-Text 'ViewerPosition' $Position.ToString(); (Wait-Control 'ViewerNext').SetFocus() }
 }
+function Read-SyntheticState([string]$Reader, [string]$Stage) {
+    $json = & node -e $Reader $DataRoot
+    if ($LASTEXITCODE -ne 0) { throw 'Synthetic SQLite verification failed.' }
+    $json | Set-Content -LiteralPath (Join-Path $EvidenceRoot ($Stage + '-data.json')) -Encoding utf8
+    $json | ConvertFrom-Json
+}
 function Photo-State([string]$Stage) {
     $reader = @'
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),{DatabaseSync}=require('node:sqlite');
-const root=process.argv[1],db=new DatabaseSync(path.join(root,'loikka.db'),{readOnly:true});
+const root=process.argv[1],db=new DatabaseSync(path.join(root,'loikka.db'),{readOnly:true,timeout:5000});
 const hash=p=>{const full=path.resolve(root,p);if(!full.toLowerCase().startsWith(root.toLowerCase()+path.sep))throw Error('unmanaged path');if(!fs.existsSync(full))return null;const b=fs.readFileSync(full),png=b.length>=24&&b.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]));return {path:p,sha256:crypto.createHash('sha256').update(b).digest('hex'),length:b.length,pngWidth:png?b.readUInt32BE(16):null,pngHeight:png?b.readUInt32BE(20):null}};
 const result={athletes:db.prepare('select id,photo_path from athletes').all(),photos:db.prepare('select * from photos order by id').all()};
 result.files=result.photos.flatMap(p=>[hash(p.file_path),p.thumbnail_path?hash(p.thumbnail_path):null]).concat(result.athletes.map(a=>a.photo_path?hash(a.photo_path):null)).filter(Boolean);
 const walk=p=>fs.existsSync(path.join(root,p))?fs.readdirSync(path.join(root,p),{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(p,e.name)):[hash(path.join(p,e.name))]):[];
 result.managedFiles=['photos','profile_photos'].flatMap(walk);db.close();console.log(JSON.stringify(result));
 '@
-    $json = & node -e $reader $DataRoot
-    if ($LASTEXITCODE -ne 0) { throw 'Synthetic SQLite photo verification failed.' }
-    $json | Set-Content -LiteralPath (Join-Path $EvidenceRoot ($Stage + '-data.json')) -Encoding utf8
-    $json | ConvertFrom-Json
+    Read-SyntheticState $reader $Stage
 }
 function Invoke-PhotoCases {
     $sourceHashes = @{}
@@ -407,20 +405,20 @@ function Invoke-PhotoCases {
 
     $script:CurrentCase = 'PHOTO-05-viewer-navigation'
     Open-Row 'PhotoRow2'
-    Assert-Text 'ViewerCaption' '1 / 2 · Synthetic photo.jpg'
+    Assert-Text 'ViewerCaption' 'Synthetic photo.jpg (1 / 2)'
     Invoke-Control 'ViewerPrevious'
-    Assert-Text 'ViewerCaption' '2 / 2 · Synthetic transparent.png'
+    Assert-Text 'ViewerCaption' 'Synthetic transparent.png (2 / 2)'
     Invoke-Control 'ViewerNext'
-    Assert-Text 'ViewerCaption' '1 / 2 · Synthetic photo.jpg'
+    Assert-Text 'ViewerCaption' 'Synthetic photo.jpg (1 / 2)'
     Set-ViewerPosition 2
-    Assert-Text 'ViewerCaption' '2 / 2 · Synthetic transparent.png'
+    Assert-Text 'ViewerCaption' 'Synthetic transparent.png (2 / 2)'
     Invoke-Control 'ViewerClose'
     Wait-Absent 'ViewerClose'
     # Reopen uses the viewer's real Loaded focus; CommandBar buttons own arrow keys.
     Open-Row 'PhotoRow1'
-    Assert-Text 'ViewerCaption' '2 / 2 · Synthetic transparent.png'
+    Assert-Text 'ViewerCaption' 'Synthetic transparent.png (2 / 2)'
     Send-OwnedKey '{RIGHT}'
-    Assert-Text 'ViewerCaption' '1 / 2 · Synthetic photo.jpg'
+    Assert-Text 'ViewerCaption' 'Synthetic photo.jpg (1 / 2)'
     Send-OwnedKey '{ESC}'
     Wait-Absent 'ViewerClose'
     Receipt $script:CurrentCase 'Native gallery viewer passed wrapping previous/next, direct index2, focused Right arrow and Escape close.'
@@ -444,15 +442,13 @@ function Test-PickerOwner($candidate, [IntPtr]$mainHandle) {
 function Set-SyntheticPickerFile($picker, [string]$FileName, [bool]$EvidenceJson, [bool]$Save) {
     $fixturePath = Resolve-SyntheticPickerPath $FileName $EvidenceJson
     $filenameId = if ($Save) { 'FileNameControlHost' } else { '1148' }
-    $fileCondition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $filenameId)
+    $fileCondition = New-Condition 'AutomationId' $filenameId
     $fileControl = $picker.FindAll([System.Windows.Automation.TreeScope]::Descendants, $fileCondition) |
         Where-Object { $_.Current.ControlType -in @([System.Windows.Automation.ControlType]::ComboBox,[System.Windows.Automation.ControlType]::Edit) } | Select-Object -First 1
     if (-not $fileControl) { throw "Owned picker has no filename control $filenameId; see metadata-only picker-controls.json." }
     $value = $null
     if ($fileControl.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit) {
-        $editCondition = New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+        $editCondition = New-Condition 'ControlType' ([System.Windows.Automation.ControlType]::Edit)
         $fileControl = $fileControl.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $editCondition)
         if (-not $fileControl) { throw 'Owned filename control exposes no editable child.' }
     }
@@ -460,8 +456,7 @@ function Set-SyntheticPickerFile($picker, [string]$FileName, [bool]$EvidenceJson
     $fileControl.SetFocus()
     $value.SetValue($fixturePath)
     $null = Wait-Until { $value.Current.Value -eq $fixturePath } 'synthetic full path in native picker filename edit'
-    $openCondition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, '1')
+    $openCondition = New-Condition 'AutomationId' '1'
     $openButton = Wait-Until { $picker.FindAll([System.Windows.Automation.TreeScope]::Descendants, $openCondition) |
         Where-Object { $_.Current.ClassName -eq 'Button' } | Select-Object -First 1 } 'owned picker native commit Button1'
     [ordered]@{ id = $openButton.Current.AutomationId; name = $openButton.Current.Name; class = $openButton.Current.ClassName; enabled = $openButton.Current.IsEnabled; focusable = $openButton.Current.IsKeyboardFocusable; hwnd = $openButton.Current.NativeWindowHandle; patterns = @($openButton.GetSupportedPatterns() | ForEach-Object ProgrammaticName) } |
@@ -487,6 +482,19 @@ function Resolve-SyntheticPickerPath([string]$FileName, [bool]$EvidenceJson) {
     return $fixturePath
 }
 
+# An empty file name removes the profile photo.
+function Edit-ProfilePhoto([string]$FileName, [string]$Button) {
+    Invoke-Control 'EditAthlete'
+    if ($FileName) {
+        Invoke-Name 'Valitse profiilikuva (aiempi tiedosto säilyy)'
+        Pick-SyntheticFile $FileName
+    } else {
+        Invoke-Name 'Poista profiilikuva (tiedosto säilyy)'
+    }
+    Invoke-Control $Button
+    Wait-Absent 'AthleteFirstName'
+}
+
 function Invoke-ProfilePhotoCases($sourceHashes) {
     $script:CurrentCase = 'ATH-02-picker-cancel'
     Go-To 'Athletes'
@@ -497,7 +505,7 @@ function Invoke-ProfilePhotoCases($sourceHashes) {
     Wait-Absent 'AthleteFirstName'
     Open-Row 'AthleteRow1'
     Invoke-Control 'EditAthlete'
-    Invoke-Name 'Valitse profiilikuva'
+    Invoke-Name 'Valitse profiilikuva (aiempi tiedosto säilyy)'
     Pick-SyntheticFile -Cancel
     Invoke-Control 'DialogCancel'
     Wait-Absent 'AthleteFirstName'
@@ -506,63 +514,42 @@ function Invoke-ProfilePhotoCases($sourceHashes) {
     Receipt $script:CurrentCase 'Real owned Windows file picker canceled without profile writes.'
 
     $script:CurrentCase = 'ATH-02-profile-preview-cancel'
-    Invoke-Control 'EditAthlete'
-    Invoke-Name 'Valitse profiilikuva'
-    Pick-SyntheticFile 'transparent.png'
-    Invoke-Control 'DialogCancel'
-    Wait-Absent 'AthleteFirstName'
+    Edit-ProfilePhoto 'transparent.png' 'DialogCancel'
     $state = Photo-State 'profile-preview-cancel'
     if ($state.athletes[0].photo_path -or @($state.managedFiles).Count -ne 0) { throw 'Canceled selected profile preview committed a link or managed file.' }
     Receipt $script:CurrentCase 'Selected synthetic PNG in real picker; canceling editor left no link or managed files.'
 
     $script:CurrentCase = 'ATH-02-profile-save'
-    Invoke-Control 'EditAthlete'
-    Invoke-Name 'Valitse profiilikuva'
-    Pick-SyntheticFile 'transparent.png'
-    Invoke-Control 'DialogSave'
-    Wait-Absent 'AthleteFirstName'
+    Edit-ProfilePhoto 'transparent.png' 'DialogSave'
     $state = Photo-State 'profile-save'
     $profilePng = $state.athletes[0].photo_path
+    if (Test-Path -LiteralPath (Join-Path $DataRoot 'photos/thumbnails')) { throw 'Profile save created a gallery thumbnail directory.' }
     if (-not $profilePng -or $state.files[0].sha256 -ne $sourceHashes['transparent.png']) { throw 'Committed profile does not retain original PNG bytes.' }
     Receipt $script:CurrentCase 'Real picker saved profile; persisted managed original SHA256 equals synthetic source.'
 
     $script:CurrentCase = 'ATH-02-profile-view'
     Invoke-Name 'Näytä urheilijan profiilikuva'
-    Assert-Text 'ViewerCaption' '1 / 1 · Kuva Synteettinen'
+    Assert-Text 'ViewerCaption' 'Kuva Synteettinen (1 / 1)'
     if (Find-Control 'ViewerDelete') { throw 'Read-only profile viewer exposes gallery deletion.' }
     Invoke-Control 'ViewerClose'
     Wait-Absent 'ViewerClose'
     Receipt $script:CurrentCase 'Committed profile opened in the native single-image viewer without delete command.'
 
     $script:CurrentCase = 'ATH-02-profile-replace-cancel-save'
-    Invoke-Control 'EditAthlete'
-    Invoke-Name 'Valitse profiilikuva'
-    Pick-SyntheticFile 'photo.jpg'
-    Invoke-Control 'DialogCancel'
-    Wait-Absent 'AthleteFirstName'
+    Edit-ProfilePhoto 'photo.jpg' 'DialogCancel'
     $state = Photo-State 'profile-replace-cancel'
     if ($state.athletes[0].photo_path -ne $profilePng) { throw 'Canceled replacement changed the profile link.' }
-    Invoke-Control 'EditAthlete'
-    Invoke-Name 'Valitse profiilikuva'
-    Pick-SyntheticFile 'photo.jpg'
-    Invoke-Control 'DialogSave'
-    Wait-Absent 'AthleteFirstName'
+    Edit-ProfilePhoto 'photo.jpg' 'DialogSave'
     $state = Photo-State 'profile-replace-save'
     $profileJpeg = $state.athletes[0].photo_path
     if (-not $profileJpeg -or $profileJpeg -eq $profilePng -or $state.files[0].sha256 -ne $sourceHashes['photo.jpg']) { throw 'Saved JPEG replacement link or original hash is incorrect.' }
     Receipt $script:CurrentCase 'Canceled replacement retained PNG; saved replacement committed a different managed JPEG path with exact source hash.'
 
     $script:CurrentCase = 'ATH-02-profile-remove-restart'
-    Invoke-Control 'EditAthlete'
-    Invoke-Name 'Poista profiilikuva'
-    Invoke-Control 'DialogCancel'
-    Wait-Absent 'AthleteFirstName'
+    Edit-ProfilePhoto '' 'DialogCancel'
     $state = Photo-State 'profile-remove-cancel'
     if ($state.athletes[0].photo_path -ne $profileJpeg) { throw 'Canceled removal changed the profile link.' }
-    Invoke-Control 'EditAthlete'
-    Invoke-Name 'Poista profiilikuva'
-    Invoke-Control 'DialogSave'
-    Wait-Absent 'AthleteFirstName'
+    Edit-ProfilePhoto '' 'DialogSave'
     Stop-OwnedApp
     Start-OwnedApp
     Go-To 'Athletes'
@@ -581,7 +568,7 @@ function Assert-GalleryPhoto($photo, $original, $thumbnail, $sourceHashes) {
 function Invoke-GalleryDeletionCases($savedHashes, $sourceHashes) {
     $script:CurrentCase = 'PHOTO-05-delete-cancel-restart'
     Open-Row 'PhotoRow1'
-    Assert-Text 'ViewerCaption' '2 / 2 · Synthetic transparent.png'
+    Assert-Text 'ViewerCaption' 'Synthetic transparent.png (2 / 2)'
     Invoke-Control 'ViewerDelete'
     Invoke-Control 'ConfirmCancel'
     Wait-Absent 'ConfirmAccept'
@@ -601,7 +588,7 @@ function Invoke-GalleryDeletionCases($savedHashes, $sourceHashes) {
     Invoke-Control 'ViewerDelete'
     Invoke-Control 'ConfirmAccept'
     Wait-Absent 'ConfirmAccept'
-    Assert-Text 'ViewerCaption' '1 / 1 · Synthetic photo.jpg'
+    Assert-Text 'ViewerCaption' 'Synthetic photo.jpg (1 / 1)'
     $state = Photo-State 'gallery-delete-one'
     if (@($state.photos).Count -ne 1 -or $state.photos[0].id -ne 2 -or @($state.managedFiles | Where-Object { $_.path -like 'photos*' }).Count -ne 2) { throw 'Confirmed deletion did not remove only the chosen row, original and thumbnail.' }
     Invoke-Control 'ViewerDelete'
@@ -634,6 +621,11 @@ try {
         Go-To $page
         Receipt 'UI-01' "Native page $page is reachable through UI Automation."
     }
+    $script:CurrentCase = 'UI-02-accent'
+    Expand-Section 'HelpSettings'
+    $null = Wait-Control 'OpenHelp'
+    if (Find-Control 'AccentChoice') { throw 'Unexpected accent selector in Settings.' }
+    Receipt $script:CurrentCase 'Settings loaded without the retired accent selector.'
     $script:CurrentCase = 'ATH-01-create-cancel'
     Go-To 'Athletes'
     Invoke-Control 'AddAthlete'
@@ -651,7 +643,7 @@ try {
     $null = Wait-Control 'AthleteFirstName'
     Set-Text 'AthleteFirstName' '  Synteettinen  '
     Set-Text 'AthleteLastName' '  Testaaja  '
-    Select-Choice 'AthleteBirthYear' '2013'
+    Select-Choice 'AthleteBirthYear' ([string]([datetime]::Today.Year - 14))
     Set-Text 'AthleteClub' 'Testiseura'
     Invoke-Control 'DialogSave'
     Wait-Absent 'AthleteFirstName'
@@ -686,7 +678,7 @@ try {
     Set-Text 'ResultPlacement' '1'
     Invoke-Control 'DialogSave'
     Wait-Absent 'ResultAthlete'
-    Assert-Text 'ResultRow1' '12.34'
+    Assert-Text 'ResultRow1' '12,34 s'
     $expectedDate = [datetime]::Today.ToString('d.M.yyyy')
     Assert-Text 'ResultRow1' $expectedDate
     Receipt $script:CurrentCase (Control-Text 'ResultRow1')
@@ -720,27 +712,38 @@ try {
     Set-Text 'ResultPlacement' '2'
     Invoke-Control 'DialogSave'
     Wait-Absent 'ResultAthlete'
-    Assert-Text 'ResultRow2' '12.50'
+    Assert-Text 'ResultRow2' '12,50 s'
     Go-To 'Statistics'
-    Assert-WindowText 'Paras 12.50 · Keskiarvo 12.50 · Kilpailuja 1'
+    Assert-WindowText 'Paras'
+    Assert-WindowText 'Keskiarvo'
+    Assert-WindowText 'Kilpailuja'
+    Assert-Text 'StatsBest' '12,50 s'
+    Assert-Text 'StatsAverage' '12,50 s'
+    Assert-Text 'StatsCount' '1'
     Assert-WindowText 'Kausivertailu'
-    $chartCondition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::NameProperty, 'Kaavion arvot aikajärjestyksessä')
+    Expand-Section 'ProgressValues'
+    Expand-Section 'SeasonValues'
+    $chartCondition = New-Condition 'Name' 'Kaavion arvot aikajärjestyksessä'
     $null = Wait-Until { $script:Window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $chartCondition).Count -eq 2 } 'both native line and season-bar accessible data lists'
     Receipt $script:CurrentCase 'Valid 12.50 result loaded native Statistics, line/PB chart and season bars with two accessible data lists; pixel geometry is unverified.'
 
     $script:CurrentCase = 'ATH-04-five-tabs'
     Go-To 'Athletes'
     Open-Row 'AthleteRow1'
+    Assert-Text 'OverviewResult2' '12,50 s'
+    $null = Wait-Control 'OverviewDiscipline'
     foreach ($tabName in @('Ennätykset','Tulokset','Mitalit','Kehitys','Tavoitteet')) {
         Select-Tab $tabName
         switch ($tabName) {
-            'Tulokset' { Assert-Text 'DetailResult2' '12.50' }
+            'Ennätykset' { Assert-Text 'RecordRow2' 'Oma ennätys 12,50 s' }
+            'Tulokset' { Assert-Text 'DetailResult2' '12,50 s' }
             'Mitalit' { $null = Wait-Control 'Medal2' }
             'Kehitys' {
                 Assert-WindowText 'Valitse laji nähdäksesi kehityksen.'
                 Select-Choice 'AthleteDiscipline' '100 m'
-                Assert-WindowText 'Tuloksia 1 · Keskiarvo 12.50 · Kehitys –'
+                Assert-Text 'ProgressCount' '1'
+                Assert-Text 'ProgressAverage' '12,50 s'
+                Assert-Text 'ProgressChange' '–'
             }
             'Tavoitteet' { Assert-WindowText 'Lisää tavoite' }
         }
@@ -792,20 +795,31 @@ try {
         (Text-Pattern 'ResultValue_hundredths').Current.Value -ne '50') { throw 'Changing the date of a valid result cleared its existing 12.50 numeric input.' }
     Invoke-Control 'DialogSave'
     Wait-Absent 'ResultAthlete'
-    Assert-Text 'ResultRow2' '12.50'
+    Assert-Text 'ResultRow2' '12,50 s'
     Assert-Text 'ResultRow2' $expectedDate
     Receipt $script:CurrentCase 'Valid result date changed without losing 12.50.'
 
     $script:CurrentCase = 'restart'
     Stop-OwnedApp
     Start-OwnedApp
+    Assert-Text 'DashboardResult2' '12,50 s'
+    Open-Row 'DashboardAthlete1'
+    Assert-Text 'OverviewBest2' '12,50 s'
+    Select-Tab 'Ennätykset'
+    Assert-Text 'RecordRow2' 'Oma ennätys 12,50 s'
+    Select-Choice 'AthleteSeason' ([string]$changedDate.Year)
+    Assert-Text 'RecordRow2' 'Kauden paras 12,50 s'
+    Go-To 'Settings'
+    Expand-Section 'HelpSettings'
+    $null = Wait-Control 'OpenHelp'
+    if (Find-Control 'AccentChoice') { throw 'The retired accent selector returned after restart.' }
     Go-To 'Athletes'
     Assert-Text 'AthleteRow1' 'Synteettinen Testaaja'
     Assert-Text 'AthleteRow1' 'Uusi testiseura'
     Go-To 'Results'
     Assert-Text 'ResultRow1' 'DNS'
     Assert-Text 'ResultRow1' $expectedDate
-    Assert-Text 'ResultRow2' '12.50'
+    Assert-Text 'ResultRow2' '12,50 s'
     Receipt $script:CurrentCase 'Athlete edit, result status and changed dates survived native close/reopen.'
 
     $script:CurrentCase = 'RES-10-selection-delete-cancel'
@@ -816,7 +830,7 @@ try {
     Invoke-Control 'ConfirmCancel'
     Wait-Absent 'ConfirmAccept'
     Assert-Text 'ResultRow1' 'DNS'
-    Assert-Text 'ResultRow2' '12.50'
+    Assert-Text 'ResultRow2' '12,50 s'
     Receipt $script:CurrentCase 'Canceled deletion retained the selected result.'
     $script:CurrentCase = 'RES-10-selection-delete'
     Invoke-Control 'DeleteSelectedResults'

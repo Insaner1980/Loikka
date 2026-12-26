@@ -3,15 +3,12 @@ function Local-State([string]$Stage) {
     $reader = @'
 const fs=require('node:fs'),path=require('node:path'),{DatabaseSync}=require('node:sqlite');
 const root=process.argv[1];if(!fs.existsSync(path.join(root,'.uia-synthetic-root')))throw Error('synthetic marker missing');
-const db=new DatabaseSync(path.join(root,'loikka.db'),{readOnly:true});
+const db=new DatabaseSync(path.join(root,'loikka.db'),{readOnly:true,timeout:5000});
 const result={};for(const table of ['athletes','results','competitions','goals','medals','competition_participants','photos','notes'])result[table]=db.prepare(`select * from ${table} order by id`).all();
 db.close();const pref=path.join(root,'native-preferences.json');result.preferences=fs.existsSync(pref)?JSON.parse(fs.readFileSync(pref,'utf8')):{};
 console.log(JSON.stringify(result));
 '@
-    $json = & node -e $reader $DataRoot
-    if ($LASTEXITCODE -ne 0) { throw 'Synthetic SQLite verification failed.' }
-    $json | Set-Content -LiteralPath (Join-Path $EvidenceRoot ($Stage + '-data.json')) -Encoding utf8
-    $json | ConvertFrom-Json
+    Read-SyntheticState $reader $Stage
 }
 function Assert-LocalEqual($Before, $After, [string]$Description) {
     if (($Before | ConvertTo-Json -Depth 30 -Compress) -ne ($After | ConvertTo-Json -Depth 30 -Compress)) { throw $Description }
@@ -21,7 +18,7 @@ function Set-SyntheticWriteFault([string]$Table = 'none', [switch]$Remove) {
 const fs=require('node:fs'),path=require('node:path'),{DatabaseSync}=require('node:sqlite');
 const [root,table,remove]=process.argv.slice(1);if(!fs.existsSync(path.join(root,'.uia-synthetic-root')))throw Error('synthetic marker missing');
 if(!['results','goals','none'].includes(table))throw Error('unexpected test table');
-const db=new DatabaseSync(path.join(root,'loikka.db'));db.exec('DROP TRIGGER IF EXISTS uia_write_fault');
+const db=new DatabaseSync(path.join(root,'loikka.db'),{timeout:5000});db.exec('DROP TRIGGER IF EXISTS uia_write_fault');
 if(remove!=='true')db.exec(`CREATE TRIGGER uia_write_fault BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT,'synthetic write failure'); END`);
 db.close();
 '@
@@ -106,15 +103,24 @@ function Invoke-LocalToolsCases {
     Foreground-OwnedApp
     Invoke-Control 'ImportJson'
     Pick-SyntheticFile 'local-import.json' -EvidenceJson
+    $null = Wait-Control 'ConfirmAccept'
+    # A file can change while its preview confirmation is open (for example through sync).
+    # The approved rows must remain the ones whose counts/content were read for that preview.
+    $previewPath = Join-Path $EvidenceRoot 'local-import.json'
+    $previewBytes = [IO.File]::ReadAllBytes($previewPath)
+    $changedAfterPreview = Get-Content -LiteralPath $previewPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $changedAfterPreview.athletes[0].clubName = 'Changed after preview - must not import'
+    $changedAfterPreview | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $previewPath -Encoding utf8
     Invoke-Control 'ConfirmAccept'
     Wait-Absent 'ConfirmAccept'
     Assert-WindowText 'Tiedot tuotu. Päivittyneet tiedot näkyvät kaikilla sivuilla.'
+    [IO.File]::WriteAllBytes($previewPath, $previewBytes)
     $imported = Local-State 'import-after'
     if (@($imported.athletes).Count -ne 2 -or @($imported.results).Count -ne 2 -or @($imported.goals).Count -ne 2 -or ($imported.athletes | Where-Object id -eq 1).club_name -ne 'JSON-testiseura') { throw 'ID-upsert import changed counts or failed to update club.' }
     if (@(Get-ChildItem -LiteralPath (Join-Path $DataRoot 'backups') -Filter 'pre-import-*.db').Count -ne 1) { throw 'Import pre-action database snapshot missing.' }
     Go-To 'Athletes'
     Assert-Text 'AthleteRow1' 'JSON-testiseura'
-    Receipt $script:CurrentCase 'Import updated the same athlete ID, retained result/goal counts and created pre-import snapshot; list refreshed.'
+    Receipt $script:CurrentCase 'Import applied the approved preview despite a later source-file change, updated the same athlete ID, retained result/goal counts and created pre-import snapshot; list refreshed.'
 
     $script:CurrentCase = 'ATH-01-historical-year-gender'
     Open-Row 'AthleteRow2'
@@ -172,7 +178,7 @@ function Invoke-LocalWriteFailureCases() {
         Invoke-Control 'AddAthlete'
         Set-Text 'AthleteFirstName' $first
         Set-Text 'AthleteLastName' 'Synteettinen'
-        Select-Choice 'AthleteBirthYear' '2013'
+        Select-Choice 'AthleteBirthYear' ([string]([datetime]::Today.Year - 14))
         Invoke-Control 'DialogSave'
         Wait-Absent 'AthleteFirstName'
     }
@@ -185,6 +191,8 @@ function Invoke-LocalWriteFailureCases() {
         Go-To 'Results'
         Invoke-Control 'AddResult'
         Select-Choice 'ResultDiscipline' '100 m'
+        Invoke-Control 'DialogSave'
+        Assert-WindowText 'Anna tulos.'
         Set-Text 'ResultValue_seconds' '13'
         Set-Text 'ResultValue_hundredths' '20'
         Invoke-Control 'DialogSave'
@@ -251,19 +259,19 @@ function Invoke-GoalLifecycleCases() {
     Save-LocalResult '100 m' '13' '20'
     Go-To 'Goals'
     Assert-Text 'GoalRow1' '50 %'
-    Assert-Text 'GoalRow1' 'Jäljellä 1.20'
+    Assert-Text 'GoalRow1' 'Jäljellä 1,20 s'
     Receipt $script:CurrentCase (Control-Text 'GoalRow1')
     $script:CurrentCase = 'GOAL-02-distance-progress'
     Save-LocalResult 'Pituus' '400'
     Go-To 'Goals'
     Assert-Text 'GoalRow2' '80 %'
-    Assert-Text 'GoalRow2' 'Jäljellä 1.00'
+    Assert-Text 'GoalRow2' 'Jäljellä 1,00 m'
     Receipt $script:CurrentCase (Control-Text 'GoalRow2')
 
     $script:CurrentCase = 'GOAL-03-achievement'
     Save-LocalResult '100 m' '12' '00'
     Assert-WindowText 'Tavoite saavutettu!'
-    Assert-WindowText 'Aino Synteettinen: 100 m 12.00'
+    Assert-WindowText 'Aino Synteettinen: 100 m 12,00 s'
     Invoke-Name 'Sulje'
     $null = Wait-Until { -not (Find-Control 'CloseButton') } 'achievement dialog closed'
     $achieved = Local-State 'goal-achieved'
@@ -329,6 +337,9 @@ function Invoke-HelpCases() {
     Receipt $script:CurrentCase ('All ' + @($sections).Count + ' local Finnish help topics open and return to topics without browser/cloud.')
     $script:CurrentCase = 'HELP-01-search'
     Set-Text 'HelpSearch' 'ennätys'
+    # TextChanged arrives after the value; a late redraw would close a topic opened before it.
+    $unmatchedTopic = New-Condition 'Name' 'Aloitus'
+    $null = Wait-Until { -not $script:Window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $unmatchedTopic) } 'filtered help topics'
     Invoke-Name 'Sanasto'
     Assert-WindowText 'Lyhenteet'
     Invoke-Name 'Takaisin aiheisiin'

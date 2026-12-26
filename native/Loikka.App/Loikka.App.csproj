@@ -26,6 +26,7 @@
   <ItemGroup>
     <Content Include="Assets\AppIcon.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\Help.json" CopyToOutputDirectory="PreserveNewest" />
+    <PackageReference Include="QRCoder" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />
     <PackageReference Include="Microsoft.WindowsAppSDK" />
     <ProjectReference Include="..\Loikka.Core\Loikka.Core.csproj" />

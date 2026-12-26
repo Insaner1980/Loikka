@@ -8,26 +8,17 @@ read an installation or recalculate flags during initial data migration.
   round trips at the export root and in its entities. `Result.SubResults` remains
   a JSON **string**, independent of child `CombinedEventId` rows. Stored gender
   and national-record flags are retained.
-* Three age APIs remain separate. Callers supply the applicable year; Core does
-  not read the system clock. Discipline membership and both skill datasets use self-contained embedded JSON.
-  The 2026 selector retains the empty T9/T11/T13/T15 categories.
-* `RecordRules.Recalculate` is an explicit write-operation calculation, returning
-  copies in input order. It applies event-year wind age to every candidate,
-  separates nullable equipment/height groups, ignores hurdle spacing as a key,
-  chooses the earliest date then lowest ID on equal values, and leaves unknown
-  athlete/discipline relationships untouched. Initial migration must preserve
-  stored flags instead of calling this API.
-* Stored eight-event wind data can spell running events `100m` and `60m aj`,
-  whereas the seeded catalog spells them `100 m` and `60 m aidat`. The native
-  wind rule accepts both spellings of those same eight events. Before: a seeded
-  `100 m` result at age 14 with +2.1 wind could retain record eligibility through
-  the name mismatch. After: it is excluded. At age 13 the same wind remains
-  eligible. Exactly +2.0 remains eligible. No new event is wind-filtered.
-* Strict new-record comparison rejects equal values. Recalculation still assigns
-  one deterministic owner for a tie. This intentionally resolves creation versus
-  recalculation discrepancies rather than depending on the present calendar year
-  or SQLite's unspecified ordering. Infrastructure owns recalculation of both old
-  and new groups in one transaction after edits/deletions.
+* Age uses the supplied event year minus birth year and the stored T/P gender.
+  The embedded limits cover ages 9–15 from 2014, 8–15 in 2025, and 8–13
+  from 2026. See [sources and units](../../../docs/SKILL_LIMITS.md).
+* Record calculations return copies in input order. The UI recalculates
+  historical flags in memory. Writes update both affected groups in one
+  transaction. Migration preserves the original flags. Ties use earliest date
+  then lowest ID. Training is separate from competition records and marks.
+* Statistics and athlete progress use separate series by implement weight,
+  hurdle height and spacing. Unknown values stay in their own groups.
+  Outdoor wind rules use the event year. From 2027, ages 12–13 require
+  a reading in wind-sensitive events. Hall events use the hallikisat level.
 * Goal progress accepts the supplied best value, preserving the legacy formula
   (including zero-target protection). New achievement evaluation considers only
   active goals and valid/null-status matching results. It never resets an already
@@ -42,7 +33,7 @@ read an installation or recalculate flags during initial data migration.
   Its all-time badge retains the source's nonzero (rather than positive) value
   filter; its comparison takes four years before discarding invalid-only seasons.
 * `SegmentedInput` handles integer hundredths/centimeters, typing-versus-blur
-  fractional semantics, field limits and navigation. Cooper/combined values are
+  fractional semantics and field limits. Cooper/combined values are
   not divided by 100. `ResultFormatter.Value` retains the generic legacy result
   formatter; contexts that display jump centimeters use `Distance` with
   `centimeters: DisciplineCatalog.UsesCentimeters(id)`.

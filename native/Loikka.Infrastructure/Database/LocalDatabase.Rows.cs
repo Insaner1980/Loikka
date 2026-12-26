@@ -35,11 +35,11 @@ public sealed partial class LocalDatabase
     public Task<List<Athlete>> GetAthletesAsync() => QueryAsync("SELECT * FROM athletes ORDER BY id", ReadAthlete);
     public async Task<Athlete?> GetAthleteAsync(long id) =>
         (await QueryAsync("SELECT * FROM athletes WHERE id=$id", ReadAthlete, ("$id", id))).SingleOrDefault();
-    private static async Task<Athlete> WriteAthleteAsync(SqliteConnection c, SqliteTransaction tx, Athlete value)
+    private static async Task<Athlete> WriteAthleteAsync(SqliteConnection c, SqliteTransaction tx, Athlete value, bool replaceCreatedAt = false)
     {
         value.CreatedAt = Timestamp(value.CreatedAt);
         value.UpdatedAt = Timestamp(value.UpdatedAt);
-        value.Id = await UpsertAsync(c, tx, "athletes", value.Id, ["first_name", "last_name", "birth_year", "gender", "club_name", "photo_path", CreatedAtKey, "updated_at"], [value.FirstName, value.LastName, value.BirthYear, value.Gender, value.ClubName, value.PhotoPath, value.CreatedAt, value.UpdatedAt]);
+        value.Id = await UpsertAsync(c, tx, "athletes", value.Id, ["first_name", "last_name", "birth_year", "gender", "club_name", "photo_path", CreatedAtKey, "updated_at"], [value.FirstName, value.LastName, value.BirthYear, value.Gender, value.ClubName, value.PhotoPath, value.CreatedAt, value.UpdatedAt], replaceCreatedAt);
         return value;
     }
 

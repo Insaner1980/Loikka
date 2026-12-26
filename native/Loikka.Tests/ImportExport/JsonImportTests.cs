@@ -81,17 +81,24 @@ public sealed class JsonImportTests
     };
 
     [TestMethod]
-    public async Task ImportMatchesNamesakesByCreationTimeBeforeLocalId()
+    public async Task RepeatedImportMatchesNamesakesByCreationTimeBeforeLocalId()
     {
         var first = await db.SaveAthleteAsync(Person(1, "Aino", "2026-01-01 10:00:00", "profile_photos/first.jpg"));
         var second = await db.SaveAthleteAsync(Person(2, "Aino", "2026-02-02 10:00:00", "profile_photos/second.jpg"));
-        await db.ImportAsync(new ExportData
+        var data = new ExportData
         {
             Version = "1.0.0",
             Athletes = [first with { Id = 2, PhotoPath = null }, second with { Id = 1, PhotoPath = null }]
-        });
+        };
+        await db.ImportAsync(data);
         Assert.AreEqual(first.PhotoPath, (await db.GetAthleteAsync(2))!.PhotoPath);
         Assert.AreEqual(second.PhotoPath, (await db.GetAthleteAsync(1))!.PhotoPath);
+
+        await db.ImportAsync(data);
+        var imported = await db.GetAthletesAsync();
+        Assert.AreSequenceEqual(
+            new[] { (second.CreatedAt, second.PhotoPath), (first.CreatedAt, first.PhotoPath) },
+            imported.Select(a => (a.CreatedAt, a.PhotoPath)).ToArray());
     }
 
     [TestMethod]
@@ -341,9 +348,10 @@ public sealed class JsonImportTests
     }
 
     [TestMethod]
-    public async Task OmittedPhotoPropertyKeepsTheCurrentPhoto()
+    public async Task OmittedPhotoAndCreationTimeKeepTheirCurrentValues()
     {
-        await db.SaveAthleteAsync(new() { Id = 7, FirstName = "Original", LastName = "Fixture", Gender = "P", BirthYear = 2010, PhotoPath = "profile_photos/original.jpg" });
+        const string createdAt = "2026-01-01 10:00:00";
+        await db.SaveAthleteAsync(new() { Id = 7, FirstName = "Original", LastName = "Fixture", Gender = "P", BirthYear = 2010, PhotoPath = "profile_photos/original.jpg", CreatedAt = createdAt });
         var file = Path.Combine(root, "omitted-photo.json");
         await File.WriteAllTextAsync(file, """{"version":"1.0.0","athletes":[{"id":7,"firstName":"Updated","lastName":"Fixture","gender":"P","birthYear":2010}],"results":[],"competitions":[],"goals":[],"medals":[]}""", TestContext.CancellationToken);
 
@@ -353,6 +361,7 @@ public sealed class JsonImportTests
         Assert.AreEqual(7L, athlete.Id);
         Assert.AreEqual("Updated", athlete.FirstName);
         Assert.AreEqual("profile_photos/original.jpg", athlete.PhotoPath);
+        Assert.AreEqual(createdAt, athlete.CreatedAt);
     }
 
     [TestMethod]

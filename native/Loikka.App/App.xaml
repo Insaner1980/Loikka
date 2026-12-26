@@ -29,6 +29,7 @@
     <Setter Property="FontSize" Value="18"/><Setter Property="FontWeight" Value="Bold"/><Setter Property="Typography.NumeralAlignment" Value="Tabular"/><Setter Property="TextWrapping" Value="Wrap"/>
    </Style>
    <Style x:Key="Hairline" TargetType="Border"><Setter Property="Height" Value="1"/><Setter Property="Background" Value="{ThemeResource LoikkaDivider}"/></Style>
+   <Style x:Key="ViewerSurface" TargetType="Grid"><Setter Property="Background" Value="{ThemeResource LoikkaBackground}"/></Style>
 
    <DataTemplate x:Key="PrimaryCommand">
     <AppBarButton Background="{ThemeResource LoikkaAccent}" Foreground="{ThemeResource LoikkaInk}">

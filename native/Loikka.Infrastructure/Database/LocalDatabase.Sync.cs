@@ -37,7 +37,7 @@ public sealed partial class LocalDatabase
         _ => null
     };
 
-    internal Task<JournalView> ReadJournal(JournalSync sync) => TransactionAsync(async (c, tx) =>
+    internal Task<JournalView> ReadJournal(JournalSync sync, Rows? initialRemote = null) => TransactionAsync(async (c, tx) =>
     {
         await ExecuteAsync(c, tx, "CREATE TABLE IF NOT EXISTS loikka_sync (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)");
         using var cmd = Command(c, tx, "SELECT payload FROM loikka_sync WHERE id=1");
@@ -45,10 +45,49 @@ public sealed partial class LocalDatabase
         var index = json != null
             ? JsonSerializer.Deserialize<SyncIndex>(json)! : new SyncIndex(0, new(), new());
         var previousCount = index.Ids.Count;
+        // An older client may have saved provisional table:id keys before its first successful sync.
+        if (index.Revision == 0)
+            foreach (var id in index.Ids.Keys.Where(id => index.Ids[id] == id).ToArray()) index.Ids.Remove(id);
         var view = ReadView(c, tx, index, sync);
-        if (json == null || previousCount != index.Ids.Count) await SaveIndex(c, tx, index);
+        if (index.Revision == 0 && initialRemote != null && MatchInitialRows(view, initialRemote))
+            view = ReadView(c, tx, index, sync);
+        if (index.Revision == 0 || previousCount != index.Ids.Count) await SaveIndex(c, tx, index);
         return view;
     }, notify: false);
+
+    // Match copies by content, including the identities of their parents, never by a device-local row number.
+    private static bool MatchInitialRows(JournalView view, Rows remote)
+    {
+        var local = JournalSync.WithKnownPhotos(view, remote);
+        var available = remote.Where(p => !local.ContainsKey(p.Key))
+            .ToLookup(p => RowSignature(p.Key, p.Value), p => p.Key);
+        var pending = local.Keys.Where(k => !remote.ContainsKey(k)).ToHashSet();
+        Fields matches = new();
+        // A combined result may have a higher local ID than its children.
+        while (pending.Count > 0)
+        {
+            var ready = pending.Where(k => !local[k].Any(p => Parent(p.Key, local[k]) != null && pending.Contains(p.Value))).ToList();
+            if (ready.Count == 0) throw new InvalidDataException("Tietojen viittaukset muodostavat kehän.");
+            pending.ExceptWith(ready);
+            foreach (var group in ready.GroupBy(key => RowSignature(key, local[key], matches)))
+            {
+                // Ambiguous copies can own different children. Do not pair them by enumeration order.
+                var copies = available[group.Key];
+                if (group.Count() == 1 && copies.Count() == 1) matches.Add(group.Single(), copies.Single());
+            }
+        }
+        foreach (var (id, key) in view.Index.Ids)
+            if (matches.TryGetValue(key, out var match)) view.Index.Ids[id] = match;
+        return matches.Count != 0;
+    }
+
+    private static string RowSignature(string key, Fields row, Fields? parents = null)
+    {
+        var fields = row.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p =>
+            parents != null && Parent(p.Key, row) != null && parents.TryGetValue(p.Value, out var shared)
+                ? KeyValuePair.Create(p.Key, shared) : p);
+        return key.Split(':')[0] + ":" + JsonSerializer.Serialize(fields);
+    }
 
     private static Task<int> SaveIndex(SqliteConnection c, SqliteTransaction tx, SyncIndex index) =>
         ExecuteAsync(c, tx, "INSERT OR REPLACE INTO loikka_sync VALUES(1,$data)", ("$data", JsonSerializer.Serialize(index)));
@@ -66,7 +105,7 @@ public sealed partial class LocalDatabase
             {
                 var id = table + ":" + r.GetInt64(0);
                 if (!index.Ids.TryGetValue(id, out var key))
-                    index.Ids[id] = key = index.Revision == 0 ? id : table + ":" + Guid.NewGuid().ToString("N");
+                    index.Ids[id] = key = (index.Revision == 0 ? id + "-" : table + ":") + Guid.NewGuid().ToString("N");
                 var row = ReadFields(r, fields);
                 if (row.GetValueOrDefault(PhotoPathKey) is { } photo && !sync.HasFile(photo))
                 {
@@ -158,10 +197,17 @@ public sealed partial class LocalDatabase
         Dictionary<string, long> ids, SyncIndex current)
     {
         var next = Convert.ToInt64(await ScalarAsync(c, tx, "SELECT COALESCE(MAX(seq),0) FROM sqlite_sequence WHERE name=$name", ("$name", Table(table))), CultureInfo.InvariantCulture);
+        var fresh = next == 0;
         foreach (var key in merged.Keys.Where(k => k.StartsWith(table + ":", StringComparison.Ordinal) && !ids.ContainsKey(k)).Order(StringComparer.Ordinal))
         {
-            ids[key] = checked(++next);
-            current.Ids.Add(table + ":" + next, key);
+            // Preserve gaps on an empty device so a later JSON import can still address the original IDs.
+            var hint = key[(table.Length + 1)..].Split('-')[0];
+            if (!fresh || !long.TryParse(hint, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
+                || id <= 0 || id == long.MaxValue || current.Ids.ContainsKey(table + ":" + id))
+                id = checked(next + 1);
+            next = Math.Max(next, id);
+            ids[key] = id;
+            current.Ids.Add(table + ":" + id, key);
         }
     }
 
@@ -180,7 +226,7 @@ public sealed partial class LocalDatabase
     {
         var columns = fields.Select(Column).ToList();
         if (table == "photos") { columns.Add("thumbnail_path"); values.Add(null); }
-        await UpsertAsync(c, tx, Table(table), id, columns.ToArray(), values.ToArray());
+        await UpsertAsync(c, tx, Table(table), id, columns.ToArray(), values.ToArray(), replaceCreatedAt: true);
         if (row.TryGetValue("disciplineId", out var discipline)) await EnsureDisciplineAsync(c, tx, long.Parse(discipline, CultureInfo.InvariantCulture));
     }
 

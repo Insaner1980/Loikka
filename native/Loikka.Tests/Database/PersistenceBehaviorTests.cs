@@ -524,7 +524,9 @@ public sealed class PersistenceBehaviorTests
     }
 
     [TestMethod]
-    public async Task OrdinarySaveCannotConvertExistingResultIntoCombinedEvent()
+    [DataRow(31)]
+    [DataRow(63)]
+    public async Task OrdinarySaveCannotConvertExistingResultIntoCombinedEvent(int disciplineId)
     {
         var athlete = await AthleteAsync();
         var original = await db.SaveResultAsync(Result(athlete.Id));
@@ -532,7 +534,7 @@ public sealed class PersistenceBehaviorTests
 
         await Assert.ThrowsExactlyAsync<InvalidDataException>(() => db.SaveResultAsync(original with
         {
-            DisciplineId = 31,
+            DisciplineId = disciplineId,
             Value = 900,
             Notes = "Unsupported ordinary-editor conversion"
         }));
@@ -586,6 +588,16 @@ public sealed class PersistenceBehaviorTests
         var before = await ResultDataSnapshotAsync();
         await Assert.ThrowsExactlyAsync<InvalidDataException>(() => db.SaveResultAsync(parent with { Value = 11 }));
         Assert.AreEqual(before, await ResultDataSnapshotAsync());
+    }
+
+    [TestMethod]
+    public async Task BulkDeletionAcceptsGrandchildCoveredBySelectedRoot()
+    {
+        var (parent, first, second) = await CombinedFamilyAsync();
+        await TestData.SqlAsync(db.DatabasePath, $"UPDATE results SET combined_event_id={first.Id} WHERE id={second.Id}", TestContext.CancellationToken);
+        await db.DeleteResultsAsync([second.Id, parent.Id]);
+        Assert.IsEmpty(await db.GetResultsAsync());
+        Assert.IsEmpty(await db.GetPhotosAsync());
     }
 
     [TestMethod]

@@ -109,6 +109,51 @@ namespace Loikka.Tests.Lifecycle
         }
 
         [TestMethod]
+        public async Task PauseChangeWaitsForRestoreAndAppliesToTheNewRoot()
+        {
+            var entered = Signal();
+            var resume = Signal();
+            var restore = session.ReplaceDataRoot(async _ =>
+            {
+                entered.SetResult();
+                await resume.Task.WaitAsync(Deadline, TestContext.CancellationToken);
+                return true;
+            });
+            await entered.Task.WaitAsync(Deadline, TestContext.CancellationToken);
+            var pause = session.SetSyncPaused(true);
+            try
+            {
+                Assert.IsFalse(pause.IsCompleted);
+                Assert.IsTrue(session.Automatic);
+            }
+            finally { resume.TrySetResult(); }
+            await Task.WhenAll(restore, pause).WaitAsync(Deadline, TestContext.CancellationToken);
+            Assert.IsFalse(session.Automatic);
+            Assert.IsTrue(File.Exists(Path.Combine(root, Loikka.Infrastructure.Database.JournalSync.PauseFile)));
+        }
+
+        [TestMethod]
+        public async Task FailedRestoreReloadsPauseAndFailedResumeKeepsIt()
+        {
+            var marker = Path.Combine(root, Loikka.Infrastructure.Database.JournalSync.PauseFile);
+            await Assert.ThrowsExactlyAsync<IOException>(() => session.ReplaceDataRoot<bool>(_ =>
+            {
+                File.WriteAllText(marker, "");
+                throw new IOException("Finalizing the restore journal failed.");
+            }));
+            Assert.IsFalse(session.Automatic);
+            using (OpenLock(marker))
+                await Assert.ThrowsAsync<IOException>(() => session.SetSyncPaused(false));
+            Assert.IsFalse(session.Automatic);
+            await session.SetSyncPaused(false);
+            Assert.IsTrue(session.Automatic);
+            Assert.IsFalse(File.Exists(marker));
+            Directory.CreateDirectory(marker);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => session.SetSyncPaused(true));
+            Assert.IsTrue(session.Automatic);
+        }
+
+        [TestMethod]
         public async Task ShutdownCancelsQueuedAndNewWorkAndRepeatedCallsShareCompletion()
         {
             var entered = Signal();

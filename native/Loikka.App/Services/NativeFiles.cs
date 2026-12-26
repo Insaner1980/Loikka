@@ -136,7 +136,7 @@ public sealed class NativeFiles
         if (photo.ThumbnailPath is not null) DeleteIn(PhotosFolder, photo.ThumbnailPath);
     }
 
-    public Task DeletePhotos(IReadOnlyList<Photo> selected) => session.Run(async db =>
+    public Task DeletePhotos(IReadOnlyList<Photo> selected) => session.HoldDataRoot(() => session.Run(async db =>
     {
         await db.DeletePhotosAsync(selected.Select(p => p.Id));
         var photos = await db.GetPhotosAsync();
@@ -144,7 +144,7 @@ public sealed class NativeFiles
         var references = photos.SelectMany(p => new[] { p.FilePath, p.ThumbnailPath }).Concat(athletes.Select(a => a.PhotoPath));
         var candidates = selected.SelectMany(p => new[] { p.FilePath, p.ThumbnailPath });
         Loikka.Infrastructure.Photos.ManagedPhotoFiles.DeleteUnreferenced(db.RootPath, candidates, references);
-    });
+    }));
 
     private void DeleteIn(string folder, string path)
     {

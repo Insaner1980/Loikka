@@ -12,6 +12,8 @@ public sealed partial class AppSession : IAsyncDisposable
     private readonly TaskCompletionSource drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int pendingOperations;
     private bool stopping;
+    private bool paused;
+    public bool Automatic => !paused;
     private Task? shutdown;
     public LocalDatabase Database { get; }
     internal CancellationToken LifetimeToken => lifetimeToken;
@@ -52,15 +54,41 @@ public sealed partial class AppSession : IAsyncDisposable
         }
     });
 
+    internal Task HoldDataRoot(Func<Task> action) => HoldDataRoot(async () =>
+    {
+        await action();
+        return true;
+    });
+
     /// <summary>Runs an action that puts another data root in the place of the active one.</summary>
     public Task<T> ReplaceDataRoot<T>(Func<LocalDatabase, Task<T>> action) => HoldDataRoot(async () =>
     {
-        var result = await Run(action);
-        ReloadSync();
-        return result;
+        try
+        {
+            return await Run(action);
+        }
+        finally
+        {
+            // A restore can fail while finalizing its journal after the directory swap.
+            ReloadSync();
+        }
     });
 
-    partial void ReloadSync();
+    internal Task SetSyncPaused(bool pause) => HoldDataRoot(async () =>
+    {
+        var path = Path.Combine(Database.RootPath, JournalSync.PauseFile);
+        if (pause) await File.WriteAllTextAsync(path, "", lifetimeToken);
+        else File.Delete(path);
+        paused = pause;
+    });
+
+    private void ReloadSync()
+    {
+        paused = File.Exists(Path.Combine(Database.RootPath, JournalSync.PauseFile));
+        ReloadJournal();
+    }
+
+    partial void ReloadJournal();
 
     // Includes writes outside the database queue and their failure cleanup, without
     // changing their scheduling or holding the database semaphore across nested Run calls.

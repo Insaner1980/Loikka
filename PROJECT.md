@@ -636,7 +636,7 @@ Drive restore keeps the local sync identity and pause state. Activating a legacy
 
 ### Scope and configuration
 
-Google is the only implemented external runtime service. Cloudflare, Search Console, Bing Webmaster Tools, Google Play Console, and other platform APIs are not present in the application.
+Google Drive provides optional manual backup and restore through Google OAuth. Linked devices synchronize encrypted journal data and media through a separate Cloudflare Worker at `loikka.finnvek.com`. The two services use separate credentials.
 
 `SettingsPage` constructs the cloud services lazily. `OAuthClientConfiguration.LoadFromDeploymentDirectory` reads `oauth-client.json` from `AppContext.BaseDirectory`, using Google's installed-application configuration shape: required client ID and optional client secret. The document intentionally includes no credential values. The local token store is under the selected data root.
 

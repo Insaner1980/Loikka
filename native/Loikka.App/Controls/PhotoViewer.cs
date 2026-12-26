@@ -44,7 +44,7 @@ public sealed partial class PhotoViewer : UserControl
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(caption, "ViewerCaption");
         var grid = new Grid
         {
-            Background = Ui.Brush("LoikkaBackground"),
+            Style = (Style)Application.Current.Resources["ViewerSurface"],
             Padding = new Thickness(24),
             RowSpacing = 12
         };

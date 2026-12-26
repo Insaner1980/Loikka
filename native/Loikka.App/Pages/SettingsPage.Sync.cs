@@ -11,10 +11,12 @@ public sealed partial class SettingsPage
 {
     private readonly TextBlock status = Ui.Secondary("");
     private readonly StackPanel resolution = new() { Spacing = 8 };
+    private ToggleSwitch? automaticSync;
 
     private void UpdateSync()
     {
         status.Text = Session.SyncStatus;
+        if (automaticSync is { IsEnabled: true }) automaticSync.IsOn = Session.Automatic;
         resolution.Children.Clear();
         if (Session.Conflict is not { } conflict) return;
         resolution.Children.Add(Ui.Text("Samaa merkintää on muutettu kahdella laitteella.", 16));
@@ -26,6 +28,7 @@ public sealed partial class SettingsPage
     private StackPanel SyncSection()
     {
         var panel = new StackPanel { Spacing = 12 };
+        automaticSync = null;
         if (status.Parent is Panel old) old.Children.Remove(status);
         if (resolution.Parent is Panel previous) previous.Children.Remove(resolution);
         panel.Children.Add(status);
@@ -44,7 +47,21 @@ public sealed partial class SettingsPage
             return panel;
         }
         var toggle = new ToggleSwitch { Header = "Automaattinen synkronointi", OnContent = "Käytössä", OffContent = "Pois", IsOn = Session.Automatic };
-        toggle.Toggled += (_, _) => Session.ToggleSync();
+        automaticSync = toggle;
+        toggle.Toggled += (_, _) =>
+        {
+            if (!toggle.IsEnabled || toggle.IsOn == Session.Automatic) return;
+            _ = Act(async () =>
+            {
+                toggle.IsEnabled = false;
+                try { await Session.SetAutomaticSync(toggle.IsOn); }
+                finally
+                {
+                    toggle.IsOn = Session.Automatic;
+                    toggle.IsEnabled = true;
+                }
+            });
+        };
         panel.Children.Add(toggle);
         panel.Children.Add(Ui.Button("Synkronoi nyt", () => _ = Act(() => Session.SyncNow(true)), "SyncNow"));
         panel.Children.Add(Ui.Secondary("Loikka lähettää muutokset salattuina palveluun loikka.finnvek.com. Yhdistä vain oma puhelimesi."));

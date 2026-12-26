@@ -9,19 +9,16 @@ public sealed partial class AppSession
     private readonly Dictionary<string, bool> choices = [];
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(10) };
     private bool syncing;
-    private bool paused;
     public bool Linked => journal != null;
-    public bool Automatic => !paused;
     public string SyncStatus { get; private set; } = "Ei yhdistetty";
     public SyncConflict? Conflict { get; private set; }
     public event Action? SyncUpdated;
 
-    partial void ReloadSync()
+    partial void ReloadJournal()
     {
         choices.Clear();
         Conflict = null;
         journal = null;
-        paused = File.Exists(Path.Combine(Database.RootPath, JournalSync.PauseFile));
         if (File.Exists(JournalSync.OwnerPath(Database)))
         {
             try { journal = new(Database, JournalSync.Recovery(Database)); }
@@ -59,19 +56,28 @@ public sealed partial class AppSession
     }
     public async Task Connect(string code)
     {
-        var client = new JournalSync(Database, code);
-        await client.Verify(lifetimeToken);
-        JournalSync.Store(Database, code);
-        journal = client;
+        await HoldDataRoot(async () =>
+        {
+            var client = new JournalSync(Database, code);
+            await client.Verify(lifetimeToken);
+            JournalSync.Store(Database, code);
+            journal = client;
+        });
         await SyncNow(true);
     }
-    public void ToggleSync()
+    public async Task SetAutomaticSync(bool enabled)
     {
-        var path = Path.Combine(Database.RootPath, JournalSync.PauseFile);
-        if (paused) File.Delete(path); else File.WriteAllText(path, "");
-        paused = !paused;
+        try
+        {
+            await SetSyncPaused(!enabled);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Status("Synkronointiasetusta ei voitu tallentaa. Tarkista kansion käyttöoikeudet ja levytila.", true);
+            return;
+        }
         if (paused) Status("Automaattinen synkronointi keskeytetty");
-        else _ = SyncNow(true);
+        else await SyncNow(true);
     }
     // The title bar shows only problems that need the user. Settings always shows the status.
     private void Status(string value, bool needsUser = false)
@@ -101,7 +107,7 @@ public sealed partial class AppSession
         try
         {
             if (manual || SyncStatus == "Ei yhdistetty") Status("Synkronoidaan…");
-            await SyncWithChoices(client);
+            await SyncWithChoices(client, manual);
         }
         catch (OperationCanceledException) when (lifetimeToken.IsCancellationRequested)
         {
@@ -120,17 +126,17 @@ public sealed partial class AppSession
         finally { syncing = false; }
     }
 
-    private async Task SyncWithChoices(JournalSync client)
+    private async Task SyncWithChoices(JournalSync client, bool manual)
     {
         SyncResult result;
         Dictionary<string, bool> sent;
         do
         {
             sent = new(choices);
-            result = await HoldDataRoot(() => client == journal
+            result = await HoldDataRoot(() => client == journal && (manual || !paused)
                 ? Task.Run(() => client.Run(sent, lifetimeToken), lifetimeToken)
                 : Task.FromResult(new SyncResult(false)));
-            if (client != journal) return;
+            if (client != journal || (!manual && paused)) return;
         }
         // The user answered this conflict while the synchronization was running.
         while (result.Conflict is { } found && !sent.ContainsKey(found.Key) && choices.ContainsKey(found.Key));

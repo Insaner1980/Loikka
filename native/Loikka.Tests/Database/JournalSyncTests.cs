@@ -192,6 +192,70 @@ public sealed class JournalSyncTests
     private static Task<Athlete> SaveAthlete(Device device) =>
         device.Db.SaveAthleteAsync(new() { FirstName = "Synthetic", LastName = "Fixture", BirthYear = 2015, Gender = "T" });
 
+    [TestMethod]
+    public Task FirstSyncKeepsUnrelatedFamiliesWithTheSameLocalIdsSeparate() => WithDevices(async (left, right, _) =>
+    {
+        var a = await SaveAthlete(left);
+        var b = await right.Db.SaveAthleteAsync(a with { FirstName = "Other" });
+        await SaveResult(left, a.Id, 9.1);
+        await SaveResult(right, b.Id, 8.2);
+        await left.Run();
+        Assert.IsNull((await right.Run()).Conflict);
+        await left.Run();
+        foreach (var device in new[] { left, right })
+        {
+            var athletes = await device.Db.GetAthletesAsync();
+            Assert.HasCount(2, athletes);
+            foreach (var person in athletes)
+                Assert.AreEqual(person.FirstName == a.FirstName ? 9.1 : 8.2, (await device.Db.GetResultsAsync(person.Id)).Single().Value);
+        }
+    });
+
+    [TestMethod]
+    public Task FirstSyncRecognizesCopiedRowsEvenWithDifferentLocalIds() => WithDevices(async (left, right, _) =>
+    {
+        var athlete = await SaveAthlete(left);
+        var result = await SaveResult(left, athlete.Id, 9.1);
+        var copy = await right.Db.SaveAthleteAsync(athlete with { Id = 7 });
+        await right.Db.SaveResultAsync(result with { Id = 9, AthleteId = copy.Id });
+        await left.Run();
+        Assert.IsNull((await right.Run()).Conflict);
+        Assert.AreEqual(copy.Id, (await right.Db.GetAthletesAsync()).Single().Id);
+        Assert.AreEqual(9L, (await right.Db.GetResultsAsync()).Single().Id);
+        Assert.IsFalse((await left.Run()).Changed);
+    });
+
+    [TestMethod]
+    public Task FirstSyncDoesNotGuessWhichNamesakeOwnsAResult() => WithDevices(async (left, right, _) =>
+    {
+        var athlete = await SaveAthlete(left);
+        await left.Db.SaveAthleteAsync(athlete with { Id = 0 });
+        await right.Db.SaveAthleteAsync(athlete with { Id = 1 });
+        await SaveResult(right, 1, 8.2);
+        await left.Run();
+        await right.Run();
+        await left.Run();
+        Assert.HasCount(3, await left.Db.GetAthletesAsync());
+        Assert.AreEqual(3L, (await left.Db.GetResultsAsync()).Single().AthleteId);
+    });
+
+    [TestMethod]
+    public Task ChoosingRemoteAppliesItsCreationTimeAndConverges() => WithDevices(async (left, right, _) =>
+    {
+        await SaveAthlete(left);
+        await left.Run();
+        await right.Run();
+        await TestData.SqlAsync(left.Db.DatabasePath, "UPDATE athletes SET created_at='2025-01-02 03:04:05'", TestContext.CancellationToken);
+        var copy = (await right.Db.GetAthletesAsync()).Single();
+        await right.Db.SaveAthleteAsync(copy with { ClubName = "Local" });
+        await left.Run();
+        var conflict = (await right.Run()).Conflict;
+        Assert.IsNotNull(conflict);
+        Assert.IsTrue((await right.Run(new() { [conflict.Key] = false })).Changed);
+        Assert.AreEqual("2025-01-02 03:04:05", (await right.Db.GetAthletesAsync()).Single().CreatedAt);
+        Assert.IsFalse((await right.Run()).Changed);
+    });
+
     private static Task<Result> SaveResult(Device device, long athlete, double value) => device.Db.SaveResultAsync(new()
     {
         AthleteId = athlete,
@@ -303,23 +367,31 @@ public sealed class JournalSyncTests
 
     private static async Task AssertPhoto(Device device, string name, byte[] expected)
     {
-        foreach (var athlete in (await device.Db.GetAthletesAsync()).Where(a => a.FirstName == name))
-            Assert.AreSequenceEqual(expected, await File.ReadAllBytesAsync(Path.Combine(device.Db.RootPath, athlete.PhotoPath!)));
+        var athlete = (await device.Db.GetAthletesAsync()).Single(a => a.FirstName == name);
+        Assert.AreSequenceEqual(expected, await File.ReadAllBytesAsync(Path.Combine(device.Db.RootPath, athlete.PhotoPath!)));
     }
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public Task ImportedPhotoReferenceWithoutItsFileGetsThePhotoOfTheSameAthlete(bool differentIds) => WithDevices(async (left, right, _) =>
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public Task ImportedPhotoReferenceWithoutItsFileGetsThePhotoOfTheSameAthlete(bool gap, bool swapIds) => WithDevices(async (left, right, _) =>
     {
         byte[] aino = [1, 2, 3], eero = [4, 5];
         var spare = await SaveAthlete(left);
         await SaveAthleteWithPhoto(left, "Aino", "2026-01-01 10:00:00", aino);
         await SaveAthleteWithPhoto(left, "Eero", "2026-02-02 10:00:00", eero);
-        if (differentIds) await left.Db.DeleteAthleteAsync(spare.Id);
+        if (gap) await left.Db.DeleteAthleteAsync(spare.Id);
         await left.Run();
         await right.Run();
-        await right.Db.ImportAsync(await left.Db.ExportAsync());
+        var imported = await left.Db.ExportAsync();
+        if (gap)
+        {
+            Assert.AreSequenceEqual(imported.Athletes.Select(a => a.Id).ToArray(),
+                (await right.Db.GetAthletesAsync()).Select(a => a.Id).ToArray());
+        }
+        if (swapIds) (imported.Athletes[0].Id, imported.Athletes[1].Id) = (imported.Athletes[1].Id, imported.Athletes[0].Id);
+        await right.Db.ImportAsync(imported);
         Assert.IsNull((await right.Run()).Conflict);
         Assert.IsNull((await left.Run()).Conflict);
         foreach (var device in new[] { left, right })

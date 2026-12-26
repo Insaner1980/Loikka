@@ -1,4 +1,6 @@
-# Tietokanta-analyysi: Loikka
+# Vanhan Loikan tietokanta (versio 9)
+
+Tämä historiallinen kuvaus koskee vanhan Windows-sovelluksen tietokantaa. Nykyinen WinUI-sovellus käyttää oletuksena kansiota `%LOCALAPPDATA%\Loikka.Native.Beta`. Sen [tietokantarakenne](../native/Loikka.Infrastructure/Database/DatabaseSchema.cs) perustuu versioon 20.
 
 ## Yleiskatsaus
 
@@ -6,7 +8,7 @@
 |------------|------|
 | **Tyyppi** | SQLite |
 | **Sijainti** | `%APPDATA%/com.loikka.app/loikka.db` |
-| **Migraatioversio** | 9 (viimeisin) |
+| **Migraatioversio** | 9 |
 | **Tauluja** | 10 |
 | **Indeksejä** | 11 |
 

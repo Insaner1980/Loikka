@@ -1,14 +1,25 @@
 # Loikka: testitulokset ja säilytettävät versiot
 
-Koottu 30.10.2026 olemassa olevista raporteista, TRX-tuloksista ja testikuiteista. Tämä on jatkossa testitulosten yhteenveto. Siivouksen yhteydessä ei ajettu sovellustestejä, rakennettu tai asennettu sovellusta eikä vahvistettu nykyisen lähdekoodin julkaisuvalmiutta.
+Yhteenveto on koottu 30.10.2026 ja päivitetty 26.12.2026. Eri päivien tulokset koskevat eri koonteja.
 
 ## Viimeisimmät tulokset testialueittain
 
-Eri päivien ja koontien tuloksia ei lasketa yhdeksi testimääräksi. Vanha hyväksytty ajo koskee kuitissa tunnistettua koontia, ei automaattisesti nykyistä Release-kansiota tai asennettua sovellusta.
+| Alue | Ajankohta ja tulos | Rajaus |
+| --- | --- | --- |
+| Loikka.Tests | 26.12.2026, 426/426 | PR 1:n korjaukset. Synkronointi tarkistettiin erillisillä SQLite-tietokannoilla ja paikallisella testipalvelulla. |
+| Release/x64-koonti | 26.12.2026, 0 varoitusta ja 0 virhettä | Paikallinen työpuu. Asennuspakettia ei rakennettu. |
+| Kuvakoodekit | 26.12.2026, 5/5 | Kuvien käsittely ilman käyttöliittymän avaamista. |
+| Node-migraatiogeneraattori | 26.12.2026, 2/2 | Synteettinen vertailuaineisto ja tyhjä aineisto. |
+| Käyttöliittymä | 25.12.2026, julkaistun koonnin 87/87 ja myöhemmän Sonar-ajon 82/82 | Eri ajot ennen PR 1:n korjauksia. Jälkimmäinen kattoi perustoiminnot, paikalliset työkalut, kuvat ja regressiot. |
+| SonarQube | 25.12.2026, Quality Gate hyväksytty, 0 avointa tai vahvistettua havaintoa | Uuden koodin kattavuus 86,4 % ennen PR 1:n korjauksia. |
+
+## Lokakuun 2026 arkistoidut tulokset
+
+Seuraava taulukko kuvaa lokakuun koonteja. Myöhempien ajojen yksityiskohdat ovat päivätyissä luvuissa.
 
 | Alue | Ajankohta ja tulos | Rajaus |
 | --- | --- | --- |
-| Loikka.Tests | 29.10.: 370/370, ei epäonnistuneita tai ohitettuja | Uudemmat ajot ovat omissa luvuissaan alempana. Lokakuun viimeisin jatkokorjausajo; TRX-laskurit tarkistettu koontia tehtäessä. Korvaa yöajon 360 testin luvun uusimpana tämän sarjan tuloksena. |
+| Loikka.Tests | 29.10., 370/370, ei epäonnistuneita tai ohitettuja | Lokakuun jatkokorjausajon TRX-laskurit tarkistettiin koontia tehtäessä. |
 | Release/x64-koonti | 29.10.: hyväksytty, 0 varoitusta ja virhettä | Jatkokorjausraportin koonti; ei tässä siivouksessa tehty uusi koonti. |
 | Kuvakoodekit | 28.10.: 5/5 | PNG, JPEG, WebP, GIF ja vioittunut kuva; ei kaikkien mahdollisten kuvatiedostojen takuu. |
 | Node-migraatiogeneraattori | 28.10.: 2/2 | Synteettinen vertailuaineisto ja tyhjä aineisto. |

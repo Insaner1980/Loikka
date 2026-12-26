@@ -202,6 +202,11 @@ public sealed class JournalSync
         {
             await using var gzip = new GZipStream(new MemoryStream(Open(body, "journal:" + rev)), CompressionMode.Decompress);
             remote = (await JsonSerializer.DeserializeAsync<Rows>(gzip, cancellationToken: cancel))!;
+            if (requested == 0 && before.Rows.Count != 0)
+            {
+                before = await db.ReadJournal(this, remote);
+                if (before.Index.Revision != requested) throw new SyncRetryException();
+            }
         }
         var (merged, conflict) = Merge(index.Baseline, WithKnownPhotos(before, remote), remote, choices);
         if (conflict != null) return new(false, conflict);

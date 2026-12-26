@@ -553,7 +553,7 @@ public sealed partial class AthleteDetailPage : NativePage
         var date = Ui.Date(best.Date);
         var record = Ui.Value(personalBest.Value, d);
         var score = seasonal ? Ui.Value(best.Value, d) : "";
-        Ui.AddRow(table, RecordCells(seasonal, Ui.Lines(name), Ui.Secondary(date), mark is null ? Ui.Secondary(badge) : Ui.Lines(badge, distance),
+        Ui.AddRow(table, RecordCells(seasonal, Ui.Lines(name), Ui.Secondary(date), distance.Length == 0 ? Ui.Secondary(badge) : Ui.Lines(badge, distance),
             Ui.Figure(score), Ui.Figure(record)),
             Ui.Join(name, "Oma ennätys " + record, seasonal ? "Kauden paras " + score : null, date, "Taitomerkki " + badge, distance),
             "RecordRow" + best.Id, () => filters.ShowResults(d.Id));

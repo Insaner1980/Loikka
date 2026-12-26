@@ -265,36 +265,37 @@ Asetuksissa voit valita teeman, avata käyttöohjeen, tuoda ja viedä tietoja se
 
 Avaa asetuksista **Ulkoasu** ja valitse teemaksi **Laitteen mukaan**, **Vaalea** tai **Tumma**. Valinta koskee vain tätä tietokonetta.
 
-### Vie tiedot (tallenna varmuuskopio)
+### Varmuuskopioi tietokanta ja kuvat
+
+Avaa **Asetukset** ja **Varmuuskopiointi**. Yhdistä Google Driveen ja valitse **Varmuuskopioi Driveen**. Valitse **Tietokanta**, **Profiilikuvat** ja **Gallerian kuvat**. Jätä **Valitse yksittäiset kuvat** pois päältä, jotta kaikki Loikan kuvakansioiden kuvat tulevat mukaan. Tarkista lopuksi, että siirto onnistui.
+
+Voit palauttaa kopion asetusten kohdasta **Tietojen palauttaminen**. Tietokannan palautus korvaa käytössä olevat tiedot. Valitse palautukseen myös molemmat kuvaryhmät.
+
+### Vie tietoja JSON-tiedostoon
 
 1. Avaa **Asetukset**
-2. Klikkaa **"Vie tiedot"**
+2. Avaa **Tietojen tuonti ja vienti** ja valitse **Vie tiedot JSON-tiedostoon**
 3. Valitse tallennuspaikka (esim. Työpöytä)
 4. Anna tiedostolle nimi
 5. Klikkaa **Tallenna**
 
-Tiedosto tallentuu `.json`-muodossa. Se sisältää urheilijat, tulokset, kilpailut ja tavoitteet.
+Tiedosto sisältää urheilijat, tulokset, kilpailut, tavoitteet ja mitalit. **Kuvatiedostot, kilpailujen osallistujaluettelot ja asetukset jäävät pois.** Pelkästä JSON-tiedostosta ei voi palauttaa kadonneita kuvia.
 
-### Tuo tiedot (palauta varmuuskopiosta)
+### Tuo tietoja JSON-tiedostosta
 
 1. Avaa **Asetukset**
-2. Klikkaa **"Tuo tiedot"**
+2. Avaa **Tietojen tuonti ja vienti** ja valitse **Tuo JSON-tiedosto**
 3. Valitse aiemmin tallennettu `.json`-tiedosto
 4. Klikkaa **Avaa**
 
-**Huom!** Tuonti korvaa nykyiset tiedot.
+Tarkista yhteenveto ja vahvista tuonti. Loikka lisää uudet tietueet ja päivittää samalla tunnisteella löytyvät tiedot. Tiedostosta puuttuvat tietueet säilyvät. Loikka tekee tietokannasta palautuskopion ennen tuontia.
 
 ### Missä tiedot sijaitsevat?
 
-Tiedot tallennetaan automaattisesti:
+Näin avaat asennetun Windows-sovelluksen oletuskansion, jos et ole valinnut erillistä tietohakemistoa.
 
-```
-C:\Users\[käyttäjänimesi]\AppData\Roaming\com.loikka.app\
-```
-
-Sinne pääset:
 1. Paina `Windows + R`
-2. Kirjoita `%APPDATA%\com.loikka.app`
+2. Kirjoita `%LOCALAPPDATA%\Loikka.Native.Beta`
 3. Paina Enter
 
 Kansiossa on:
@@ -390,7 +391,7 @@ Kansiossa on:
 
 ### Kuvat eivät näy
 
-- Tarkista että kuvatiedostot ovat paikoillaan (`%APPDATA%\com.loikka.app\photos\`)
+- Tarkista, että kuvatiedostot ovat paikoillaan. Oletuskansion `%LOCALAPPDATA%\Loikka.Native.Beta` alla galleriakuvat ovat kansiossa `photos` ja profiilikuvat kansiossa `profile_photos`.
 - Kokeile käynnistää sovellus uudelleen
 
 ### Unohdin varmuuskopioida

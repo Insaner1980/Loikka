@@ -81,6 +81,20 @@ public sealed class JsonImportTests
     };
 
     [TestMethod]
+    public async Task ImportMatchesNamesakesByCreationTimeBeforeLocalId()
+    {
+        var first = await db.SaveAthleteAsync(Person(1, "Aino", "2026-01-01 10:00:00", "profile_photos/first.jpg"));
+        var second = await db.SaveAthleteAsync(Person(2, "Aino", "2026-02-02 10:00:00", "profile_photos/second.jpg"));
+        await db.ImportAsync(new ExportData
+        {
+            Version = "1.0.0",
+            Athletes = [first with { Id = 2, PhotoPath = null }, second with { Id = 1, PhotoPath = null }]
+        });
+        Assert.AreEqual(first.PhotoPath, (await db.GetAthleteAsync(2))!.PhotoPath);
+        Assert.AreEqual(second.PhotoPath, (await db.GetAthleteAsync(1))!.PhotoPath);
+    }
+
+    [TestMethod]
     public async Task ImportWithoutPhotosKeepsThePhotoOfTheSameAthlete()
     {
         await db.SaveAthleteAsync(Person(1, "Aino", "2026-01-01 10:00:00", "profile_photos/aino.jpg"));

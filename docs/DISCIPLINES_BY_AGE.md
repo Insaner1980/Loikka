@@ -181,7 +181,7 @@ Vuonna 2025 kestävyysmatka oli 1000 m ja T8–T9-kävely 600 m. [Taitomerkkiraj
 | Yhdistetyt | 7-ottelu |
 | Kävely | 3000 m kävely, 5000 m kävely |
 
-**Yhteensä: 21 lajia**
+**Yhteensä: 20 lajia**
 
 ---
 
@@ -198,7 +198,7 @@ Vuonna 2025 kestävyysmatka oli 1000 m ja T8–T9-kävely 600 m. [Taitomerkkiraj
 | Yhdistetyt | 7-ottelu |
 | Kävely | 3000 m kävely, 5000 m kävely, 10 km kävely |
 
-**Yhteensä: 23 lajia**
+**Yhteensä: 22 lajia**
 
 ---
 
@@ -215,7 +215,7 @@ Vuonna 2025 kestävyysmatka oli 1000 m ja T8–T9-kävely 600 m. [Taitomerkkiraj
 | Yhdistetyt | 7-ottelu |
 | Kävely | 3000 m kävely, 5000 m kävely, 10 km kävely |
 
-**Yhteensä: 23 lajia**
+**Yhteensä: 22 lajia**
 
 ---
 

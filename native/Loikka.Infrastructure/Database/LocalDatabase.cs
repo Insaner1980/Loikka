@@ -166,7 +166,7 @@ public sealed partial class LocalDatabase
         return value;
     }
 
-    private static async Task<long> UpsertAsync(SqliteConnection c, SqliteTransaction tx, string table, long id, string[] columns, object?[] values)
+    private static async Task<long> UpsertAsync(SqliteConnection c, SqliteTransaction tx, string table, long id, string[] columns, object?[] values, bool replaceCreatedAt = false)
     {
         var names = new List<string>(columns);
         var args = values.Select((v, i) => ($"$p{i}", v)).ToList();
@@ -176,7 +176,7 @@ public sealed partial class LocalDatabase
             args.Insert(0, ("$id", id));
         }
 
-        var conflict = id > 0 ? " ON CONFLICT(id) DO UPDATE SET " + string.Join(",", columns.Where(x => x != "created_at").Select(x => $"{x}=excluded.{x}")) : "";
+        var conflict = id > 0 ? " ON CONFLICT(id) DO UPDATE SET " + string.Join(",", columns.Where(x => replaceCreatedAt || x != CreatedAtKey).Select(x => $"{x}=excluded.{x}")) : "";
         return Convert.ToInt64(await ScalarAsync(c, tx, $"INSERT INTO {table} ({string.Join(',', names)}) VALUES ({string.Join(',', args.Select(x => x.Item1))}){conflict} RETURNING id", args.ToArray()));
     }
 
@@ -196,6 +196,7 @@ public sealed partial class LocalDatabase
         var affected = await ReadAsync(c, tx, ResultByIdSql, ReadResult, ("$id", value.Id));
         if (affected.SingleOrDefault() is { } original)
         {
+            await EnsureDisciplineAsync(c, tx, value.DisciplineId);
             var combined = await ScalarAsync(c, tx, "SELECT EXISTS(SELECT 1 FROM disciplines WHERE id IN ($discipline,$requestedDiscipline) AND category='combined') OR EXISTS(SELECT 1 FROM results WHERE combined_event_id=$id)", ("$discipline", original.DisciplineId), ("$requestedDiscipline", value.DisciplineId), ("$id", original.Id));
             if (original.CombinedEventId.HasValue || !string.IsNullOrWhiteSpace(original.SubResults) || Convert.ToInt64(combined) != 0)
             {
@@ -319,18 +320,19 @@ public sealed partial class LocalDatabase
             selected.AddRange(await ReadAsync(c, tx, ResultByIdSql, ReadResult, ("$id", id)));
         }
 
-        if (selected.Any(r => r.CombinedEventId is long owner && !selectedIds.Contains(owner)))
+        var affected = new List<Result>();
+        var roots = selected.Where(r => !r.CombinedEventId.HasValue).Select(r => r.Id).ToList();
+        foreach (long parentId in roots)
+        {
+            affected.AddRange(await ReadAsync(c, tx, "WITH RECURSIVE owned(id) AS (SELECT id FROM results WHERE id=$id UNION SELECT r.id FROM results r JOIN owned o ON r.combined_event_id=o.id) SELECT * FROM results WHERE id IN (SELECT id FROM owned)", ReadResult, ("$id", parentId)));
+        }
+
+        if (selected.Select(r => r.Id).Except(affected.Select(r => r.Id)).Any())
         {
             throw new InvalidDataException("Moniottelun osatulosta ei voi poistaa erikseen. Valitse poistettavaksi myös moniottelun päätulos.");
         }
 
-        var affected = new List<Result>();
-        foreach (long parentId in selected.Where(r => !r.CombinedEventId.HasValue).Select(r => r.Id))
-        {
-            affected.AddRange(await ReadAsync(c, tx, "WITH RECURSIVE owned(id) AS (SELECT id FROM results WHERE id=$id UNION SELECT r.id FROM results r JOIN owned o ON r.combined_event_id=o.id) SELECT * FROM results WHERE id IN (SELECT id FROM owned)", ReadResult, ("$id", parentId)));
-            await DeleteResultRowsAsync(c, tx, parentId);
-        }
-
+        foreach (long parentId in roots) await DeleteResultRowsAsync(c, tx, parentId);
         await RecalculateAsync(c, tx, affected);
         return true;
     });
